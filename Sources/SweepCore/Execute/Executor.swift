@@ -144,6 +144,13 @@ public struct CleanupExecutor: Sendable {
             if Task.isCancelled { cancelled = true; break }
             onEvent(.progress(completed: index, total: items.count, current: item.displayName))
 
+            if item.displayOnly == true {
+                outcomes.append(ItemOutcome(
+                    path: item.path, displayName: item.displayName, category: item.category,
+                    bytes: item.bytes, status: .skipped,
+                    reason: "Sweep only shows this. It never removes it."))
+                continue
+            }
             if item.risk == .protected || item.risk == .unknown {
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,

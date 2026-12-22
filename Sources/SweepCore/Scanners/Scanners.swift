@@ -12,6 +12,7 @@ extension ScanContext {
                   attribution: Attribution? = nil,
                   owningBundleID: String? = nil,
                   doubt: String? = nil,
+                  limits walkLimits: FS.WalkLimits? = nil,
                   into result: inout CategoryResult) -> Item? {
         guard let meta = FS.meta(path) else {
             result.skipped.append(SkipRecord(path: path, reason: .vanished))
@@ -27,7 +28,7 @@ extension ScanContext {
             hide(path, into: &result)
             return nil
         }
-        let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: category))
+        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: safety.contentsWatch(for: category))
         result.skipped.append(contentsOf: agg.skipped)
         guard agg.bytes > 0 else { return nil }
 
@@ -94,6 +95,7 @@ extension ScanContext {
 /// never both report the same bytes.
 let developerOwnedCacheNames: Set<String> = [
     "CocoaPods", "org.swift.swiftpm", "Homebrew", "com.apple.dt.Xcode", "node-gyp", "Yarn", "pip",
+    "go-build", "ms-playwright",
 ]
 
 /// Plain-named folders that belong to macOS itself. Lowercased.
@@ -137,6 +139,9 @@ public struct CacheScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        containerCaches(ctx, into: &result)
+        electronCaches(ctx, into: &result)
+        officeSharedCache(ctx, into: &result)
         return result
     }
 }
@@ -210,6 +215,8 @@ public struct DeveloperJunkScanner: CleanupScanner {
     ]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
+        // Side by side with the list below: both are long walks over different folders.
+        async let more = reviewOnly(ctx)
         var result = CategoryResult(category: category)
         for loc in Self.locations {
             if Task.isCancelled { return result }
@@ -233,6 +240,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        result.add(await more)
         return result
     }
 }
@@ -243,19 +251,23 @@ public struct InstallerScanner: CleanupScanner {
     public let category = SweepCategory.staleInstallers
     public init() {}
 
-    static let extensions: Set<String> = ["dmg", "pkg", "mpkg"]
+    /// `xip` and `iso` can be someone's own copy, so they are never ticked.
+    static let extensions: Set<String> = ["dmg", "pkg", "mpkg", "xip", "iso"]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
         for folder in ["Downloads", "Desktop"] {
             for entry in ctx.rootChildren(ctx.path(folder), into: &result) {
                 if Task.isCancelled { return result }
-                guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()) else { continue }
+                let ext = (entry as NSString).pathExtension.lowercased()
+                guard Self.extensions.contains(ext) else { continue }
                 if let item = ctx.makeItem(path: entry, category: category, into: &result) {
-                    result.items.append(item)
+                    result.items.append(ext == "xip" || ext == "iso"
+                        ? item.forReview("An archive or disc image like this can be your own copy.") : item)
                 }
             }
         }
+        firmwareFiles(ctx, into: &result)
         return result
     }
 }
@@ -276,6 +288,9 @@ public struct LeftoverScanner: CleanupScanner {
     /// here would report the same bytes in two categories and queue the same path for deletion
     /// twice.
     static let roots = ["Library/Application Support", "Library/Containers", "Library/Saved Application State"]
+        + webRoots
+    /// Cookies and website data an app kept. Only identifier-named entries, never ticked.
+    static let webRoots = ["Library/HTTPStorages", "Library/WebKit"]
 
     /// Vendor prefixes that belong to the OS itself or to frameworks with no user-visible app.
     /// Reporting these as "leftovers" would be a false positive with real consequences.
@@ -283,6 +298,8 @@ public struct LeftoverScanner: CleanupScanner {
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
+        // Needs no app list: the plist names its own program.
+        brokenStartupItems(ctx, into: &result)
         // An empty inventory means we could not read the Applications folders. Reporting every
         // support folder as orphaned in that case would be dangerously wrong, so bail out loudly.
         guard !ctx.installed.bundleIDs.isEmpty || !ctx.installed.names.isEmpty else {
@@ -302,7 +319,12 @@ public struct LeftoverScanner: CleanupScanner {
                 // Hidden files are not an app's folder. A UUID-named container whose owner macOS
                 // will not let Sweep read is somebody's, often an installed iPhone app's.
                 if folderName.hasPrefix(".") || (declared == nil && UUID(uuidString: folderName) != nil) { continue }
-                let identity = declared ?? folderName
+                var identity = declared ?? folderName
+                let isWeb = Self.webRoots.contains(root)
+                if isWeb {
+                    if identity.hasSuffix(".binarycookies") { identity = String(identity.dropLast(14)) }
+                    guard InstalledApps.looksLikeBundleID(identity) else { continue }
+                }
                 guard !isApples(identity), !isApples(folderName),
                       !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) })
                 else { continue }
@@ -314,7 +336,8 @@ public struct LeftoverScanner: CleanupScanner {
                                            attribution: match.attribution,
                                            owningBundleID: match.bundleID, doubt: match.doubt,
                                            into: &result) {
-                    result.items.append(item)
+                    result.items.append(isWeb
+                        ? item.forReview("Sign-ins and website data the app kept.") : item)
                 }
             }
         }
@@ -401,6 +424,8 @@ public struct LargeFileScanner: CleanupScanner {
             guard FS.exists(base) else { continue }
             walk(base, depth: 0, cutoff: cutoff, ctx: ctx, into: &result)
         }
+        chatMedia(ctx, into: &result)
+        sharedStores(ctx, into: &result)
         result.items.sort { $0.bytes > $1.bytes }
         return result
     }
@@ -410,7 +435,7 @@ public struct LargeFileScanner: CleanupScanner {
         let ext = (dir as NSString).pathExtension.lowercased()
         if ext.isEmpty { return false }
         // Not every Mac has the app that declares these as packages.
-        if SafetyEngine.isMediaLibrary(dir) || SafetyEngine.isDataName(dir)
+        if SafetyEngine.isDataName(dir)
             || ["git", "backupbundle", "backupdb"].contains(ext) { return true }
         // A folder macOS cannot be asked about is left closed.
         return (try? URL(fileURLWithPath: dir).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? true
@@ -434,7 +459,14 @@ public struct LargeFileScanner: CleanupScanner {
             if Task.isCancelled { return }
             guard !FS.isSymlink(entry), let m = FS.meta(entry) else { continue }
             if m.isDirectory {
-                if !Self.isOneObject(entry) {
+                // A media or project library is offered whole, and nothing inside it is looked for.
+                if SafetyEngine.isMediaLibrary(entry) {
+                    if let item = ctx.makeItem(path: entry, category: category, into: &result),
+                       item.bytes >= minimumBytes, item.modified < cutoff,
+                       item.evidence?.lastUsed.map({ $0 < cutoff }) ?? true {
+                        result.items.append(item)
+                    }
+                } else if !Self.isOneObject(entry) {
                     walk(entry, depth: depth + 1, cutoff: cutoff, ctx: ctx, into: &result)
                 }
                 continue

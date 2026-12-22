@@ -566,7 +566,7 @@ public struct SafetyEngine: Sendable {
                                    detail: "Spotlight has nothing on this folder, so Sweep cannot tell that nothing uses it."))
         }
         if isSynced(path) {
-            holds.append(Rationale(rule: "Synced with iCloud", detail: "Deleting it removes it on all devices."))
+            holds.append(Rationale(rule: Rationale.syncedRule, detail: "Deleting it removes it on all devices."))
         }
         // A walk never tests the name of its own root.
         let data = contents?.userDataInside
@@ -688,6 +688,18 @@ public struct SafetyEngine: Sendable {
             return verdict(.safe, "Regenerable",
                            "\(category.consequence) Nothing has written to it in \(ageDays) days.")
         }
+    }
+
+    /// Whether an iPhone or iPad firmware file may arrive ticked. It can be downloaded again, so it
+    /// needs only to be superseded, or to have sat unused for the installer age.
+    public func firmwareMayBeSelected(path: String, superseded: Bool, evidence: UsageEvidence, now: Date) -> Bool {
+        guard !evidence.isRunning, evidence.confidence(for: .staleInstallers) >= .medium, !isSynced(path)
+        else { return false }
+        if superseded { return true }
+        let age = policy.installerAgeDays
+        guard let added = evidence.daysSinceAdded(now: now), added >= age,
+              evidence.daysSinceModified(now: now) >= age else { return false }
+        return evidence.daysSinceLastUse(now: now).map { $0 >= age } ?? true
     }
 
     /// Read from the file itself: browsers and Mail set these, a file made here has neither.
