@@ -27,14 +27,9 @@ extension LeftOut {
 
 extension ScanReport {
     public var leftOutGroups: [LeftOutGroup] {
-        let protected = protectedItems
-        // The count also covers what has no row of its own to list.
-        let unlisted = hiddenCount - protected.count
-        return [
+        [
             LeftOutGroup("inUse", inUse, "in use", note: "Quit the app and scan again."),
-            LeftOutGroup("protected", protected, "protected",
-                         note: "Sweep never removes these."
-                             + (unlisted > 0 ? " \(unlisted) more are not listed here." : "")),
+            LeftOutGroup("protected", protectedItems, "protected", note: "Sweep never removes these."),
         ].compactMap { $0 }
     }
 }

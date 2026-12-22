@@ -40,12 +40,11 @@ struct CleanupLinesTests {
         var category = CategoryResult(category: .userCaches)
         category.leftOut = [LeftOut(path: "/x/a", bytes: 5, reason: .inUse, app: "Keep"),
                             LeftOut(path: "/x/b", bytes: 7, reason: .containsProtected)]
-        category.hiddenCount = 3
+        category.hiddenCount = 1
         let found = report([category])
         let groups = found.leftOutGroups
         #expect(groups.map(\.title) == ["1 item in use", "1 item protected"])
         #expect(groups.map(\.bytes) == [5, 7])
-        #expect(groups.last?.note.contains("2 more") == true)
         #expect(groups.first?.items.first?.explanation.hasPrefix("Keep is running") == true)
         #expect(found.hiddenLine == nil)
         #expect(report([CategoryResult(category: .userCaches)]).leftOutGroups.isEmpty)
