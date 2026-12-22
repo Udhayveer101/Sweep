@@ -61,3 +61,21 @@ public struct ProtectionRun: Sendable, Equatable {
         state = .idle
     }
 }
+
+/// Lets a progress update through at most once per interval, so a fast run cannot flood the
+/// screen with redraws.
+public final class Throttle: @unchecked Sendable {
+    private let interval: TimeInterval
+    private let lock = NSLock()
+    private var last: Date?
+
+    public init(interval: TimeInterval = 0.1) { self.interval = interval }
+
+    public func allows(at now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let last, now.timeIntervalSince(last) < interval { return false }
+        last = now
+        return true
+    }
+}

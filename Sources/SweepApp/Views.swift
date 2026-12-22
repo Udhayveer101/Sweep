@@ -252,25 +252,16 @@ struct ScanningView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(SweepCategory.allCases, id: \.self) { category in
-                    HStack(spacing: 8) {
-                        if model.completedCategories.contains(category) {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        } else if model.scanningCategories.contains(category) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "circle.dotted").foregroundStyle(.tertiary)
-                        }
-                        Text(category.title)
-                            .foregroundStyle(model.completedCategories.contains(category) ? .primary : .secondary)
-                        Spacer()
-                    }
-                    .font(.callout)
-                    .accessibilityElement(children: .combine)
+                    ScanningRow(category: category)
                 }
             }
-            .frame(width: 320)
+            .frame(width: 360)
             .padding(16)
             .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+
+            Text("Found so far: \(Format.bytes(model.scanProgress.totalBytes))")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
 
             if let phase = model.protection.phase {
                 HStack(spacing: 8) {
@@ -290,6 +281,46 @@ struct ScanningView: View {
             Spacer()
         }
         .padding(32)
+    }
+}
+
+struct ScanningRow: View {
+    @Environment(AppModel.self) private var model
+    let category: SweepCategory
+
+    var body: some View {
+        let result = model.scanProgress.result(for: category)
+        HStack(spacing: 8) {
+            if let result {
+                // A tick only for a category that was read in full.
+                if result.wasBlocked || result.failure != nil {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+            } else if model.scanningCategories.contains(category) {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "circle.dotted").foregroundStyle(.tertiary)
+            }
+            Text(category.title)
+                .foregroundStyle(result == nil ? .secondary : .primary)
+            Spacer()
+            if let result {
+                Text(summary(result))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func summary(_ result: CategoryResult) -> String {
+        if result.failure != nil { return "not scanned" }
+        let found = result.items.isEmpty ? "" : "\(result.items.count) · \(Format.bytes(result.totalBytes))"
+        guard result.wasBlocked else { return found.isEmpty ? "nothing found" : found }
+        return found.isEmpty ? "could not check" : found + ", partly checked"
     }
 }
 

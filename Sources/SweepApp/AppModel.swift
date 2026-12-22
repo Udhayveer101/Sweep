@@ -22,7 +22,7 @@ final class AppModel {
     var selection: Set<UUID> = []
     var expandedCategory: SweepCategory?
     var scanningCategories: Set<SweepCategory> = []
-    var completedCategories: Set<SweepCategory> = []
+    private(set) var scanProgress = ScanProgress()
     var cleanupProgress: (completed: Int, total: Int, current: String)?
     var errorMessage: String?
     var settings: Settings
@@ -173,7 +173,7 @@ final class AppModel {
         undoResult = nil
         selection = []
         scanningCategories = []
-        completedCategories = []
+        scanProgress = ScanProgress()
         errorMessage = nil
 
         let context = makeContext()
@@ -218,7 +218,7 @@ final class AppModel {
             break
         case .finished(let result):
             scanningCategories.remove(result.category)
-            completedCategories.insert(result.category)
+            scanProgress.add(result)
         }
     }
 
@@ -276,17 +276,19 @@ final class AppModel {
     func runCleanup() {
         guard !isBusy, recoveryFinished, !settingsNeedReview, !selectedItems.isEmpty else { return }
         phase = .cleaning
+        cleanupProgress = nil
         let items = selectedItems
         let executor = CleanupExecutor(
             safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()),
             journal: CleanupJournal())
         let running = runningApps()
 
+        let throttle = Throttle()
         cleanupTask = Task.detached(priority: .userInitiated) { [historyStore] in
             let report = executor.run(items: items, runningApps: running) { event in
-                if case .progress(let completed, let total, let current) = event {
+                if case .progress(let completed, let total, let current) = event, throttle.allows() {
                     Task { @MainActor in
-                        self.cleanupProgress = (completed, total, current)
+                        if self.phase == .cleaning { self.cleanupProgress = (completed, total, current) }
                     }
                 }
             }

@@ -125,6 +125,24 @@ public actor ScanOrchestrator {
     }
 }
 
+/// What the finished scanners have found so far, for the scanning screen.
+public struct ScanProgress: Sendable {
+    private var results: [CategoryResult] = []
+
+    public init() {}
+
+    public mutating func add(_ result: CategoryResult) { results.append(result) }
+
+    public func result(for category: SweepCategory) -> CategoryResult? {
+        results.first { $0.category == category }
+    }
+
+    /// Counted the way the report counts it, so a folder found twice is not added twice.
+    public var totalBytes: Int64 {
+        ScanOrchestrator.deduplicate(results).reduce(0) { $0 + $1.totalBytes }
+    }
+}
+
 /// Decides what arrives pre-selected: `.safe`, in a category that may be pre-selected.
 ///
 /// Deliberately free of any urgency or persuasion logic. Findings are reported as found;

@@ -50,6 +50,27 @@ struct ScreensTests {
         #expect(report().uncheckedRoots == ["/x/Movies"])
     }
 
+    @Test("The running total counts a folder found twice once")
+    func progress() {
+        func item(_ path: String, _ category: SweepCategory, _ bytes: Int64) -> Item {
+            Item(category: category, path: path, displayName: path, bytes: bytes,
+                 modified: Date(), risk: .safe, rationale: [])
+        }
+        var progress = ScanProgress()
+        progress.add(CategoryResult(category: .userCaches, items: [item("/x/a", .userCaches, 10)]))
+        progress.add(CategoryResult(category: .largeOldFiles, items: [item("/x/a/b", .largeOldFiles, 4)]))
+        #expect(progress.totalBytes == 10)
+        #expect(progress.result(for: .userCaches)?.items.count == 1)
+    }
+
+    @Test("Progress updates are held to one per interval")
+    func throttle() {
+        let throttle = Throttle(interval: 1)
+        let start = Date()
+        let seen = [0, 0.5, 1.1].map { throttle.allows(at: start.addingTimeInterval($0)) }
+        #expect(seen == [true, false, true])
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)
