@@ -230,13 +230,17 @@ final class AppModel {
     private func makeContext() -> ScanContext {
         var policy = settings.policy
         policy.userProtectedPaths = Set(settings.protectedPaths)
-        let running = RunningApps(
-            bundleIDs: Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)),
-            bundlePaths: Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path }))
+        let running = runningApps()
         return ScanContext(home: NSHomeDirectory(),
                            safety: SafetyEngine(home: NSHomeDirectory(), policy: policy),
                            runningApps: running,
                            installed: InstalledApps.scanDisk())
+    }
+
+    private func runningApps() -> RunningApps {
+        let apps = NSWorkspace.shared.runningApplications
+        return RunningApps(bundleIDs: Set(apps.compactMap(\.bundleIdentifier)),
+                           bundlePaths: Set(apps.compactMap { $0.bundleURL?.path }))
     }
 
     // MARK: - Selection
@@ -274,8 +278,7 @@ final class AppModel {
         let executor = CleanupExecutor(
             safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()),
             journal: CleanupJournal())
-        let running = RunningApps(
-            bundleIDs: Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)))
+        let running = runningApps()
 
         cleanupTask = Task.detached(priority: .userInitiated) { [historyStore] in
             let report = executor.run(items: items, runningApps: running) { event in

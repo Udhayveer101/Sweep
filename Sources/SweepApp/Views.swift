@@ -790,7 +790,8 @@ struct ProblemList: View {
                         .foregroundStyle(outcome.status == .failed ? .red : .orange)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(outcome.displayName)
-                        Text(outcome.reason ?? "No reason recorded.")
+                        Text(outcome.inUseBy.map { "Quit \(appName($0)) to clean this." }
+                             ?? outcome.reason ?? "No reason recorded.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -799,6 +800,11 @@ struct ProblemList: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// `inUseBy` is a bundle identifier for a running app, and already a name otherwise.
+    private func appName(_ who: String) -> String {
+        NSRunningApplication.runningApplications(withBundleIdentifier: who).first?.localizedName ?? who
     }
 }
 
