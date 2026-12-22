@@ -1224,6 +1224,7 @@ struct SettingsView: View {
                     }
                     Button("Add…") { model.addProtectedPath() }
                 }
+                FeedKeySection()
                 Section("Updates") {
                     LabeledContent("Version \(Bundle.main.shortVersion)") {
                         Button("Check for Updates…") { model.updates.checkNow() }
@@ -1253,6 +1254,40 @@ struct SettingsView: View {
         } message: { path in
             Text("Sweep may list files in \(path) in future scans.")
         }
+    }
+}
+
+/// The optional key for the feeds that ask for one. Kept in the Keychain, never shown again.
+struct FeedKeySection: View {
+    @Environment(AppModel.self) private var model
+    @State private var key = ""
+
+    private var typed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Section("Protection") {
+            SecureField("abuse.ch Auth-Key", text: $key)
+                .onSubmit(save)
+            HStack {
+                Button("Save Key", action: save)
+                    .disabled(typed.isEmpty)
+                if model.protection.hasFeedKey {
+                    Button("Forget Saved Key") { model.protection.saveFeedKey("") }
+                }
+            }
+            Text(model.protection.hasFeedKey
+                 ? "A key is saved in your Keychain."
+                 : "Optional. Without a key, Update Definitions skips the abuse.ch feeds.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let problem = model.protection.feedKeyProblem {
+                Text(problem).font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func save() {
+        guard !typed.isEmpty else { return }
+        if model.protection.saveFeedKey(typed) { key = "" }
     }
 }
 
