@@ -152,7 +152,9 @@ struct SystemProtectionTests {
         #expect(verdict.level == .clean)
         #expect(verdict.headline.hasPrefix("No known threats found by these checks on "))
         let cloud = report { $0.unchecked = ["/x"] }
-        #expect(ProtectionVerdict.judge(report: cloud, system: allOn, xprotect: rules()).level == .partial)
+        // The same shape a scan that ran out of time leaves behind.
+        let partial = ProtectionVerdict.judge(report: cloud, system: allOn, xprotect: rules())
+        #expect(partial.level == .partial && partial.headline == "Some items were not fully checked")
         #expect(!ProtectionVerdict.judge(report: report(cancelled: true), system: allOn, xprotect: rules())
             .headline.contains("No known threats"))
     }
