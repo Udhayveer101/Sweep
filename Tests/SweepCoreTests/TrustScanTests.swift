@@ -113,6 +113,40 @@ struct TrustScanTests {
         #expect(cut.snapshot?.complete == false && cut.cleanCDHashes == nil)
     }
 
+    @Test("A bundle whose Resources has no Scripts folder was fully read; a locked one was not")
+    func resources() {
+        let f = Fixture("scan-resources")
+        f.file("A.app/Contents/MacOS/A", bytes: 8)
+        f.file("A.app/Contents/Resources/icon.icns", bytes: 8)
+        func complete() -> Bool {
+            var complete = true
+            _ = YaraEngine.programs(at: f.root + "/A.app", complete: &complete)
+            return complete
+        }
+        #expect(complete())
+        let locked = f.dir("A.app/Contents/Frameworks")
+        #expect(chmod(locked, 0) == 0)
+        defer { chmod(locked, 0o700) }
+        #expect(!complete())
+    }
+
+    @Test("A bundle of data alone was read; one that names a missing program was not")
+    func dataOnly() throws {
+        let f = Fixture("scan-data-bundle")
+        let contents = f.dir("P.plugin/Contents")
+        func complete(_ info: [String: String]) throws -> Bool {
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: URL(fileURLWithPath: contents + "/Info.plist"))
+            var complete = true
+            _ = YaraEngine.programs(at: f.root + "/P.plugin", complete: &complete)
+            return complete
+        }
+        #expect(try complete(["CFBundleIdentifier": "p"]))
+        #expect(try !complete(["CFBundleExecutable": "gone"]))
+        try FileManager.default.createSymbolicLink(atPath: contents + "/run", withDestinationPath: "/bin/ls")
+        #expect(try !complete(["CFBundleIdentifier": "p"]))
+    }
+
     @Test("A home with nothing wrong reads clean")
     func clean() async throws {
         let f = Fixture("scan-clean")
