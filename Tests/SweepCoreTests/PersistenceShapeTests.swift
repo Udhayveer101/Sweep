@@ -295,6 +295,28 @@ struct SystemCheckTests {
         #expect(result.unchecked == ["Configuration profiles for the whole Mac (needs an administrator)"])
     }
 
+    @Test("An empty file is not a program, whatever its mode says")
+    func emptyExecutable() throws {
+        let f = Fixture("system-empty")
+        let path = f.file(".lock", bytes: 0)
+        #expect(chmod(path, 0o777) == 0)
+        #expect(!Candidate.isExecutableFile(path))
+    }
+
+    @Test("A DNS server set by hand is noted unless it is local or a well-known one")
+    func dns() throws {
+        func notes(_ addresses: [String]) throws -> Int {
+            let f = Fixture("system-dns")
+            let path = f.dir("Library/Preferences/SystemConfiguration") + "/preferences.plist"
+            try PropertyListSerialization.data(
+                fromPropertyList: ["NetworkServices": ["A": ["DNS": ["ServerAddresses": addresses]]]],
+                format: .binary, options: 0).write(to: URL(fileURLWithPath: path))
+            return SystemChecks(home: f.root, systemRoot: f.root, runTool: nil).run().notes.count
+        }
+        #expect(try notes(["1.1.1.1", "192.168.1.1", "100.100.100.100", "fd00::1"]) == 0)
+        #expect(try notes(["8.8.8.8", "85.255.112.36"]) == 1)
+    }
+
     @Test("A check that could not run is not checked, never fine; no crontab is not a failure")
     func failures() {
         let f = Fixture("system-failures")
