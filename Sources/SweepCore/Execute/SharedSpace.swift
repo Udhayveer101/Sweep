@@ -21,7 +21,7 @@ struct SharedSpace {
             var out = SharedSpace()
             var stack = [root]
             while let path = stack.popLast() {
-                if Date() > deadline { out.mayShareBlocks = true; break }
+                if Task.isCancelled || Date() > deadline { out.mayShareBlocks = true; break }
                 guard let meta = FS.meta(path) else { continue }
                 if meta.isDirectory {
                     guard case .success(let children) = FS.children(of: path) else {

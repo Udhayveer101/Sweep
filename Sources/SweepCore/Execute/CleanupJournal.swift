@@ -51,13 +51,14 @@ public struct CleanupJournal: Sendable {
             return written == line.count && fsync(descriptor) == 0
         }
 
-        /// Lines that cannot be read, such as a torn last one, are passed over.
-        func entries() -> [Entry] {
+        /// Lines that cannot be read, such as a torn last one, are passed over. Nil when the
+        /// file itself cannot be read, which must not be mistaken for an empty one.
+        func entries() -> [Entry]? {
             let size = lseek(descriptor, 0, SEEK_END)
-            guard size > 0 else { return [] }
+            guard size >= 0 else { return nil }
             var data = Data(count: Int(size))
             let read = data.withUnsafeMutableBytes { pread(descriptor, $0.baseAddress, $0.count, 0) }
-            guard read == Int(size) else { return [] }
+            guard read == Int(size) else { return nil }
             return data.split(separator: 0x0A).compactMap { try? JSONDecoder().decode(Entry.self, from: Data($0)) }
         }
 
@@ -75,16 +76,20 @@ extension HistoryStore {
     @discardableResult
     public func recoverInterrupted(home: String = NSHomeDirectory()) -> [CleanupReport] {
         let journal = CleanupJournal(directory: fileURL.deletingLastPathComponent())
-        guard FS.exists(journal.fileURL.path), let locked = journal.exclusive() else { return [] }
+        guard FS.exists(journal.fileURL.path), let locked = journal.exclusive(),
+              let entries = locked.entries() else { return [] }
         let known = Set(all().map(\.id))
-        let runs = Dictionary(grouping: locked.entries(), by: \.run).filter { !known.contains($0.key) }
+        let runs = Dictionary(grouping: entries, by: \.run).filter { !known.contains($0.key) }
         var recovered: [CleanupReport] = []
+        // Synced folders have their own Trash. These are only ever read.
+        let trashes = [".Trash", "Library/Mobile Documents/.Trash",
+                       "Library/Mobile Documents/com~apple~CloudDocs/.Trash"].map { home + "/" + $0 }
         var saved = true
         for (run, entries) in runs.sorted(by: { $0.value[0].time < $1.value[0].time }) {
             let finished = Dictionary(entries.filter { $0.step != .moving }.map { ($0.path, $0) },
                                       uniquingKeysWith: { _, later in later })
             let outcomes = entries.filter { $0.step == .moving }.compactMap {
-                Self.outcome(of: $0, finished: finished[$0.path], trash: home + "/.Trash")
+                Self.outcome(of: $0, finished: finished[$0.path], trashes: trashes)
             }
             guard !outcomes.isEmpty else { continue }
             let report = CleanupReport(
@@ -104,7 +109,7 @@ extension HistoryStore {
 
     /// What became of one item whose move was announced. Nil when nothing happened to it.
     private static func outcome(of intent: CleanupJournal.Entry, finished: CleanupJournal.Entry?,
-                                trash: String) -> ItemOutcome? {
+                                trashes: [String]) -> ItemOutcome? {
         func result(_ status: ItemOutcome.Status, at trashPath: String? = nil, reason: String? = nil) -> ItemOutcome {
             ItemOutcome(path: intent.path,
                         displayName: intent.displayName ?? (intent.path as NSString).lastPathComponent,
@@ -121,8 +126,10 @@ extension HistoryStore {
         if isIt(intent.path) { return nil }
         if permanent { return result(.deleted) }
         // Moved but never written down. The file number survives the move, so look for it.
-        if case .success(let trashed) = FS.children(of: trash), let found = trashed.first(where: isIt) {
-            return result(.trashed, at: found)
+        for trash in trashes {
+            if case .success(let trashed) = FS.children(of: trash), let found = trashed.first(where: isIt) {
+                return result(.trashed, at: found)
+            }
         }
         return result(.failed, reason: "Sweep was interrupted while moving this. Look for it in the Trash.")
     }

@@ -14,7 +14,11 @@ public struct CleanupExecutor: Sendable {
     var beforeMove: @Sendable (String) throws -> Void = { _ in }
     /// Whether deleting a path would delete it from the user's other devices too.
     var isSynced: @Sendable (String) -> Bool = {
-        (try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
+        // A state that cannot be read counts as synced: this guards the only permanent delete.
+        // A local file answers nil to the iCloud key, so a second key tells that from a failed read.
+        let values = try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.isUbiquitousItemKey, .isDirectoryKey])
+        guard values?.isDirectory != nil else { return true }
+        return values?.isUbiquitousItem == true
     }
 
     public init(safety: SafetyEngine, journal: CleanupJournal) {
@@ -54,7 +58,7 @@ public struct CleanupExecutor: Sendable {
 
     /// The outcome of looking at an item again, immediately before it is touched.
     enum Check {
-        case ready(FS.Aggregate)
+        case ready(FS.Aggregate, SharedSpace)
         case blocked(String, inUseBy: String? = nil)
     }
 
@@ -69,6 +73,9 @@ public struct CleanupExecutor: Sendable {
         if meta.isSymlink { return .blocked(SafetyEngine.Refusal.containsSymlink.rawValue) }
         if meta.isLocked || meta.isRestricted { return .blocked("It is locked, so it was left alone.") }
 
+        // Before the walk that decides, so nothing slow sits between that walk and the move.
+        let shared = SharedSpace.measure(item.path, seconds: recheckSeconds)
+
         // The whole tree, with no cap on depth or files: whatever is not looked at here would
         // be removed unseen. Only time is capped, and running out leaves the item alone.
         let walk = FS.aggregate(item.path, limits: FS.WalkLimits(
@@ -78,7 +85,7 @@ public struct CleanupExecutor: Sendable {
 
         let changed = Check.blocked(SafetyEngine.Refusal.changed.rawValue)
         guard let scanned = item.measured else {
-            return walk.newestModification > item.modified.addingTimeInterval(1) ? changed : .ready(walk)
+            return walk.newestModification > item.modified.addingTimeInterval(1) ? changed : .ready(walk, shared)
         }
         if scanned.incomplete != nil {
             return .blocked("The scan could not see all of it, so Sweep cannot tell whether it changed.")
@@ -86,7 +93,7 @@ public struct CleanupExecutor: Sendable {
         guard walk.fileCount == scanned.fileCount, walk.bytes == scanned.bytes,
               walk.newestModification == scanned.newest, walk.identity == scanned.identity
         else { return changed }
-        return .ready(walk)
+        return .ready(walk, shared)
     }
 
     /// Why a walk cannot be trusted to have seen everything, or nil when it did.
@@ -143,9 +150,11 @@ public struct CleanupExecutor: Sendable {
                 continue
             }
             var check = revalidate(item, runningApps: runningApps)
+            // Stopped while this one was being looked at.
+            if Task.isCancelled { cancelled = true; break }
             // Deleting a synced file for good deletes it everywhere. A cloud-only file inside
             // means something here is synced, even when the folder itself does not say so.
-            if case .ready(let walk) = check, isPermanent(item), walk.cloudOnlyCount > 0 || isSynced(item.path) {
+            if case .ready(let walk, _) = check, isPermanent(item), walk.cloudOnlyCount > 0 || isSynced(item.path) {
                 check = .blocked("It is synced with iCloud or another service, so deleting it would delete it on every device. Empty it in Finder if that is what you want.")
             }
             if case .ready = check {
@@ -162,9 +171,10 @@ public struct CleanupExecutor: Sendable {
                 }
             }
             let walk: FS.Aggregate
+            let shared: SharedSpace
             switch check {
-            case .ready(let seen):
-                walk = seen
+            case .ready(let seen, let space):
+                (walk, shared) = (seen, space)
             case .blocked(let reason, let inUseBy):
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
@@ -173,8 +183,6 @@ public struct CleanupExecutor: Sendable {
             }
 
             let permanent = isPermanent(item)
-            // Measured now, while the files are still there.
-            let shared = SharedSpace.measure(item.path, seconds: recheckSeconds)
             var entry = CleanupJournal.Entry(
                 step: .moving, run: run, path: item.path, displayName: item.displayName,
                 category: item.category.rawValue, bytes: walk.bytes, identity: walk.identity,

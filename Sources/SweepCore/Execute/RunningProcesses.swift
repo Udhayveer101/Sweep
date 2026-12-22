@@ -57,6 +57,8 @@ public struct ProcessSnapshot: Sendable {
         let names = (target.split(separator: "/").map(String.init) + [item.owningBundleID].compactMap(\.self))
             .map { $0.lowercased() }
         for process in processes where process.blind {
+            // With no name there is nothing to match it by, so it could be anything's.
+            guard !process.name.isEmpty else { return .unknown("an unnamed process") }
             let own = process.name.lowercased()
             if names.contains(where: { $0 == own || $0.hasSuffix("." + own) }) { return .unknown(process.name) }
         }
@@ -95,26 +97,31 @@ public struct ProcessSnapshot: Sendable {
         }
 
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        errno = 0
         if proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 { paths.append(string(buffer)) } else { refused() }
         var name = paths.first.map { ($0 as NSString).lastPathComponent } ?? ""
         if name.isEmpty, proc_name(pid, &buffer, UInt32(buffer.count)) > 0 { name = string(buffer) }
 
         var folder = proc_vnodepathinfo()
+        errno = 0
         if proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &folder, Int32(MemoryLayout.size(ofValue: folder))) > 0 {
             paths.append(path(&folder.pvi_cdir.vip_path))
         } else {
             refused()
         }
 
+        errno = 0
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         if size > 0 {
             let stride = MemoryLayout<proc_fdinfo>.stride
             // Room to spare: the process may open more between the two calls.
             var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 64)
+            errno = 0
             let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, Int32(fds.count * stride))
             if used <= 0 { refused() }
             for fd in fds.prefix(max(0, Int(used)) / stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
                 var info = vnode_fdinfowithpath()
+                errno = 0
                 if proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info,
                                   Int32(MemoryLayout.size(ofValue: info))) > 0 {
                     paths.append(path(&info.pvip.vip_path))

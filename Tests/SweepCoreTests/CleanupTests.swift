@@ -449,3 +449,23 @@ struct PermanentDeleteTests {
         #expect(FS.exists(file))
     }
 }
+
+@Suite("Fails closed")
+struct FailClosedTests {
+
+    @Test("A synced state that cannot be read counts as synced")
+    func unreadableSyncState() {
+        let f = Fixture()
+        #expect(f.executor().isSynced(f.root + "/nothing/here"))
+        #expect(!f.executor().isSynced(f.file(".Trash/plain.bin", bytes: 1)))
+    }
+
+    @Test("A hidden process with no name blocks everything")
+    func namelessProcess() {
+        let f = Fixture()
+        f.file("Library/Caches/app/a.bin", bytes: 4096)
+        var executor = f.executor()
+        executor.processes = { ProcessSnapshot(processes: [.init(name: "", paths: [], blind: true)]) }
+        #expect(executor.run(items: [scanned(f.root + "/Library/Caches/app")]).outcomes.first?.status == .skipped)
+    }
+}
