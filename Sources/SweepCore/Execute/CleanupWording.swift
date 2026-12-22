@@ -71,12 +71,12 @@ extension CategoryResult {
 
 extension CategoryResult {
     /// Rows Sweep could clean. Shown-only rows are never counted among them.
-    public var removableCount: Int { items.count { $0.displayOnly != true } }
-    public var shownOnlyBytes: Int64 { items.reduce(0) { $0 + ($1.displayOnly == true ? $1.bytes : 0) } }
+    public var removableCount: Int { items.count(where: \.isCounted) }
+    public var shownOnlyBytes: Int64 { items.reduce(0) { $0 + ($1.isCounted ? 0 : $1.bytes) } }
 
     /// "+ 2 GB shown only", or nil. Without it a total could read zero above large rows.
     public var shownOnlyNote: String? {
-        items.contains { $0.displayOnly == true } ? "+ \(Format.bytes(shownOnlyBytes)) shown only" : nil
+        items.allSatisfy(\.isCounted) ? nil : "+ \(Format.bytes(shownOnlyBytes)) shown only"
     }
 }
 

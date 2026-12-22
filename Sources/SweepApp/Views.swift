@@ -432,6 +432,7 @@ struct ResultsView: View {
             Button(trashCount == model.selection.count ? "Delete Permanently" : "Clean",
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(model.selection.cancelIsDefault ? .defaultAction : .cancelAction)
         } message: {
             Text(model.selection.confirmMessage)
         }

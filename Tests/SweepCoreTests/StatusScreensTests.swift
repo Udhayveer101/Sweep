@@ -24,6 +24,27 @@ struct ShownOnlyWordingTests {
         #expect(CategoryResult(category: .largeOldFiles, items: [item("a", 10)]).shownOnlyNote == nil)
     }
 
+    @Test("A row Sweep cannot identify is left out of totals and noted beside them")
+    func unknown() {
+        let odd = item("odd", 500).with(risk: .unknown, rationale: [], autoSelected: false)
+        let mixed = CategoryResult(category: .largeOldFiles, items: [item("a", 10), odd])
+        #expect(mixed.totalBytes == 10 && mixed.removableCount == 1 && mixed.shownOnlyBytes == 500)
+        #expect(mixed.shownOnlyNote != nil)
+    }
+
+    @Test("Cancel is the default when a clean cannot be taken back")
+    func cancelDefault() {
+        let plain = item("b", 3), trash = item("old", 1, category: .trash)
+        var selection = ItemSelection([plain])
+        #expect(!selection.cancelIsDefault)
+        for risky in [trash, item("a.pdf", 2, synced: true), item("Thing.app", 4)] {
+            selection.set(risky, to: true)
+            #expect(selection.cancelIsDefault)
+            selection.set(risky, to: false)
+            #expect(!selection.cancelIsDefault)
+        }
+    }
+
     @Test("The confirmation names synced items and follows unticking")
     func confirm() {
         let trash = item("old", 1, category: .trash), cloud = item("a.pdf", 2, synced: true), plain = item("b", 3)
