@@ -134,3 +134,75 @@ struct ImpersonationTests {
         #expect(report.review?.first?.signals.first?.kind == .impersonation)
     }
 }
+
+@Suite("Infostealer traces")
+struct InfostealerTraceTests {
+
+    @Test("Named files are noted without being read; folders of the same name are not")
+    func named() async throws {
+        let f = Fixture("traces")
+        f.file(".pass", bytes: 8)
+        f.file(".mainhelper", bytes: 8)
+        f.dir(".agent")
+        #expect(InfostealerTraces.files(home: f.root) == [f.root + "/.pass", f.root + "/.mainhelper"])
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [], scanSystemDomains: false))
+        #expect(report.findings.isEmpty)
+        #expect(report.review?.count == 2)
+        #expect(report.review?.allSatisfy { $0.sha256 == nil && $0.confidence == .low } == true)
+    }
+
+    @Test("A fake GoogleUpdate behind a Keystone agent")
+    func keystone() {
+        func flagged(_ label: String, _ program: String, team: String?) -> Bool {
+            let entry = PersistenceEntry(mechanism: .launchAgent, configPath: "/x/\(label).plist",
+                                         programPath: program, label: label)
+            return !InfostealerTraces.signals(for: entry) { team }.isEmpty
+        }
+        #expect(flagged("com.google.keystone.agent", "/Users/a/GoogleUpdate", team: nil))
+        #expect(!flagged("com.google.keystone.agent", "/Users/a/GoogleUpdate", team: "EQHXZ8M8AV"))
+        #expect(!flagged("com.google.keystone.agent", "/Users/a/GoogleSoftwareUpdateAgent", team: nil))
+        #expect(!flagged("com.example.agent", "/Users/a/GoogleUpdate", team: nil))
+    }
+
+    @Test("Hidden programs one level down, and nothing deeper or visible")
+    func hidden() throws {
+        let f = Fixture("traces-hidden")
+        for name in [".a", ".d/.b", ".d/c", ".d/e/.f", "g/.h", "i", ".plain"] {
+            f.file(name, bytes: 4)
+            guard name != ".plain" else { continue }
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.root + "/" + name)
+        }
+        #expect(InfostealerTraces.hiddenPrograms(home: f.root) == [f.root + "/.a", f.root + "/.d/.b"])
+    }
+
+    @Test("A missing download mark tips two signals into a low finding, never a medium one")
+    func unmarked() {
+        func verdict(_ kinds: [Signal.Kind]) -> ThreatCorrelator.Verdict {
+            ThreatCorrelator().classify(ThreatCorrelator.Input(
+                signature: fakeSignature(.unsigned), signals: kinds.map { Signal(kind: $0, detail: "", source: "") },
+                trust: .untrusted))
+        }
+        #expect(verdict([.unsigned, .noQuarantineFlag]).threat == .clean)
+        #expect(verdict([.unsigned, .hiddenExecutable]).threat == .clean)
+        #expect(verdict([.unsigned, .hiddenExecutable, .noQuarantineFlag]).confidence == .low)
+        #expect(verdict([.unsigned, .hiddenExecutable, .persists, .noQuarantineFlag]).confidence == .low)
+    }
+
+    @Test("A hidden script a startup item runs without an executable bit is seen")
+    func hiddenScript() async throws {
+        let f = Fixture("traces-script")
+        // Somewhere unusual, so that being hidden is the third signal that makes a finding.
+        let script = f.dir("Public") + "/.x.py"
+        try "print()\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "a.b", "ProgramArguments": ["/usr/bin/python3", script]],
+            format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.dir("Library/LaunchAgents") + "/a.b.plist"))
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [], scanSystemDomains: false))
+        let found = try #require(report.findings.first { $0.path == script })
+        #expect(found.confidence == .low && !found.autoSelected)
+        #expect(found.signals.contains { $0.kind == .hiddenExecutable })
+    }
+}
