@@ -212,4 +212,29 @@ struct UninstallerTests {
         #expect(report.problems.isEmpty)
         #expect(!FS.exists(app))
     }
+
+    @Test("An app moved to the Trash offers its leftovers, unless it is installed again")
+    func trashed() throws {
+        let (mac, app) = installed()
+        let trashed = mac.home.dir(".Trash") + "/Tool.app"
+        #expect(mac.uninstaller.leftovers(ofTrashedApp: trashed, runningApps: .none) == nil)
+        try FileManager.default.moveItem(atPath: app, toPath: trashed)
+        let plan = try #require(mac.uninstaller.leftovers(ofTrashedApp: trashed, runningApps: .none))
+        #expect(plan.app == nil)
+        #expect(mac.relative(plan.files).contains("Caches/\(id)"))
+        #expect(mac.relative(plan.files).contains("Application Support/Tool"))
+        #expect(mac.uninstaller.leftovers(ofTrashedApp: trashed, runningApps: RunningApps(bundleIDs: [id])) == nil)
+
+        // An update leaves the old one in the Trash: those files are the new one's.
+        mac.app("Tool", id: id)
+        #expect(mac.uninstaller.leftovers(ofTrashedApp: trashed, runningApps: .none) == nil)
+        #expect(mac.run(plan).outcomes.isEmpty)
+        #expect(mac.exists("Caches/\(id)/a"))
+
+        try FileManager.default.removeItem(atPath: app)
+        let report = mac.run(plan, all: false)
+        #expect(report.problems.isEmpty)
+        #expect(!mac.exists("Caches/\(id)"))
+        #expect(mac.exists("Application Support/Tool/notes"))
+    }
 }

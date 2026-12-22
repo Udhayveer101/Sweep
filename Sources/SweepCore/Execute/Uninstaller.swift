@@ -87,6 +87,31 @@ public struct Uninstaller: Sendable {
                              leftBehind: found.left, refusal: nil, showInFinder: false, ownIDs: ownIDs)
     }
 
+    /// What an app that was just moved to the Trash left behind, for an offer the user may take.
+    /// Nil when there is nothing to offer: it is still installed somewhere (an update leaves the old
+    /// one in the Trash), it is not an app Sweep uninstalls, or it left nothing.
+    public func leftovers(ofTrashedApp rawPath: String, runningApps: RunningApps) -> UninstallPlan? {
+        let path = FS.lexical(rawPath)
+        guard FS.isDescendant(path, of: safety.home + "/.Trash"), path.lowercased().hasSuffix(".app"),
+              !FS.containsSymlink(path, upTo: safety.home),
+              let bundle = Self.read(path), let id = bundle.id, Self.isPlain(id),
+              !id.lowercased().hasPrefix("com.apple."), id.lowercased() != "com.sweep.app"
+        else { return nil }
+        let jobs = self.jobs(of: path, id: id)
+        let ownIDs = Self.ownIDs(bundle)
+        guard !needsVendorUninstaller(path, id: id), !jobs.privileged,
+              !runningApps.bundleIDs.contains(where: { ownIDs.contains($0.lowercased()) }) else { return nil }
+
+        let installed = catalog.build()
+        let others = inventory(without: path, listed: installed.appPaths, jobs: jobs.others)
+        guard others.owner(id) == nil else { return nil }
+        var found = Found()
+        claim(bundle, ownIDs: ownIDs, others: others, doubt: installed.doubt, into: &found)
+        guard !found.files.isEmpty else { return nil }
+        return UninstallPlan(name: Self.appName(path), bundleID: id, app: nil, files: found.files,
+                             leftBehind: found.left, refusal: nil, showInFinder: false, ownIDs: ownIDs)
+    }
+
     // MARK: - Execute
 
     /// Moves the app first, then the selected files, as one cleanup with one Undo. If the app
@@ -99,7 +124,9 @@ public struct Uninstaller: Sendable {
         let appPath = plan.app?.path
         let id = plan.bundleID
         let ownIDs = plan.ownIDs
-        let files = plan.files.filter { selected.contains($0.id) }
+        var files = plan.files.filter { selected.contains($0.id) }
+        // Installed again since the offer was made: these are its files now.
+        if appPath == nil, let id, isInstalled(id) { files = [] }
         executor.gate = { item, running in
             guard item.path == appPath else {
                 return safety.uninstallDataRefusal(of: item.path, ownIDs: ownIDs, runningApps: running)
@@ -110,6 +137,13 @@ public struct Uninstaller: Sendable {
         executor.firstDecides = appPath != nil
         return executor.run(items: (plan.app.map { [$0] } ?? []) + files,
                             runningApps: runningApps, onEvent: onEvent)
+    }
+
+    private func isInstalled(_ id: String) -> Bool {
+        let listed = catalog.build().appPaths.filter {
+            InstalledApps.bundleID(atAppPath: $0)?.lowercased() == id.lowercased()
+        }
+        return (catalog.lookup.locate(id) + listed).contains { !Self.isInTrash($0) }
     }
 
     // MARK: - What belongs to it
