@@ -244,3 +244,104 @@ struct ContainingFolderTests {
         #expect(result.items.map(\.path) == [f.root + "/Documents/mine/big.bin"])
     }
 }
+
+@Suite("Safety rules: narrow exceptions")
+struct ExceptionTests {
+
+    @Test("General eligibility still refuses apps, iCloud Drive and Group Containers")
+    func generalGateUnchanged() {
+        let f = Fixture()
+        let cloud = f.file("Library/Mobile Documents/com~apple~CloudDocs/a.txt")
+        let group = f.file("Library/Group Containers/TEAM.example/Caches/a")
+        let engine = SafetyEngine(home: f.root, cloudState: syncing(f.root + "/Library/Mobile Documents"))
+        #expect(engine.eligibility(of: "/Applications/Test.app") == .outsideHome)
+        #expect(engine.eligibility(of: cloud) == .protectedLocation)
+        #expect(engine.eligibility(of: group) == .protectedLocation)
+    }
+
+    func app(_ f: Fixture, _ relative: String, id: String = "com.example.test") -> String {
+        let path = f.dir(relative)
+        f.dir(relative + "/Contents")
+        let data = try! PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id],
+                                                       format: .xml, options: 0)
+        FileManager.default.createFile(atPath: path + "/Contents/Info.plist", contents: data)
+        return path
+    }
+
+    @Test("Apps are eligible only through the uninstaller, at most one folder down")
+    func uninstall() {
+        let f = Fixture()
+        let system = Fixture("applications")
+        let engine = SafetyEngine(home: f.root, applicationsRoot: system.root)
+        for path in [app(system, "Test.app"), app(system, "Vendor/Test.app"), app(f, "Applications/Test.app")] {
+            #expect(engine.uninstallEligibility(of: path, runningApps: .none) == nil, "\(path)")
+            #expect(engine.eligibility(of: path) != nil, "\(path)")
+            #expect(engine.uninstallEligibility(of: path, runningApps: RunningApps(bundleIDs: ["com.example.test"])) == .inUse)
+            #expect(engine.uninstallEligibility(of: path, runningApps: RunningApps(bundlePaths: [path])) == .inUse)
+        }
+        let others = [system.file("Vendor/other-file"), app(system, "a/b/Deep.app"),
+                      app(system, "Test.app/Contents/Inner.app"), system.root, f.file("Documents/a")]
+        for path in others {
+            #expect(engine.uninstallEligibility(of: path, runningApps: .none) == .notAnApp, "\(path)")
+        }
+        let apple = app(system, "Safari.app", id: "com.apple.Safari")
+        #expect(engine.uninstallEligibility(of: apple, runningApps: .none) == .appleSoftware)
+        let link = system.symlink("Link.app", to: system.root + "/Test.app")
+        #expect(engine.uninstallEligibility(of: link, runningApps: .none) == .containsSymlink)
+    }
+
+    @Test("iCloud allows only an uploaded, unconflicted, synced file")
+    func icloud() {
+        let f = Fixture()
+        let drive = "Library/Mobile Documents/com~apple~CloudDocs/"
+        let file = f.file(drive + "a.txt")
+        let desktop = f.file("Desktop/b.txt")
+        let synced = SafetyEngine(home: f.root, cloudState: { _ in CloudState() })
+        #expect(synced.icloudEligibility(of: file, runningApps: .none) == nil)
+        #expect(synced.icloudEligibility(of: desktop, runningApps: .none) == nil)
+        #expect(synced.icloudEligibility(of: f.root + "/" + drive, runningApps: .none) == .notSynced)
+        for trashed in [f.file(drive + ".Trash/c"), f.file("Library/Mobile Documents/.Trash/d")] {
+            #expect(synced.icloudEligibility(of: trashed, runningApps: .none) == .cloudTrash)
+            #expect(synced.isCloudTrash(trashed))
+        }
+        for state in [CloudState(isUploaded: nil), CloudState(hasConflicts: nil), CloudState(isUploaded: false)] {
+            let engine = SafetyEngine(home: f.root, cloudState: { _ in state })
+            #expect(engine.icloudEligibility(of: file, runningApps: .none) == .cloudNotReady)
+        }
+        let local = SafetyEngine(home: f.root, cloudState: { _ in nil })
+        #expect(local.icloudEligibility(of: file, runningApps: .none) == .notSynced)
+    }
+
+    @Test("Emptying the Trash never deletes from iCloud Drive's Trash")
+    func cloudTrashNeverRemoved() {
+        let f = Fixture()
+        let path = f.file("Library/Mobile Documents/.Trash/d")
+        let item = Item(category: .trash, path: path, displayName: "d", bytes: 1, modified: Date(),
+                        risk: .safe, rationale: [])
+        let report = f.executor().run(items: [item])
+        #expect(report.succeeded.isEmpty)
+        #expect(FS.exists(path))
+    }
+
+    @Test("Only an allow-listed Group Containers folder can be cleaned")
+    func groupContainers() {
+        let f = Fixture()
+        let base = "Library/Group Containers/TEAM.example/"
+        let allowed = f.file(base + "Library/Caches/blob")
+        let sibling = f.file(base + "Library/database.sqlite")
+        let notes = f.file("Library/Group Containers/group.com.apple.notes/Library/Caches/blob")
+        let owners: Set<String> = ["com.example.chat"]
+        let rules = [
+            GroupContainerRule(group: "TEAM.example", subfolder: "Library/Caches", ownerBundleIDs: owners),
+            GroupContainerRule(group: "group.com.apple.notes", subfolder: "Library/Caches", ownerBundleIDs: owners),
+        ]
+        func check(_ path: String, _ running: RunningApps = .none) -> SafetyEngine.Refusal? {
+            f.engine.groupContainerEligibility(of: path, allowList: rules, runningApps: running)
+        }
+        #expect(check(allowed) == nil)
+        #expect(check(sibling) == .notAllowListed)
+        #expect(check(notes) == .notAllowListed)
+        #expect(check(f.root + "/" + base + "Library/Caches/../database.sqlite") == .notAllowListed)
+        #expect(check(allowed, RunningApps(bundleIDs: owners)) == .inUse)
+    }
+}

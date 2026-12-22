@@ -69,6 +69,29 @@ public struct CloudState: Sendable, Equatable {
     }
 }
 
+/// One cache or media folder inside `Library/Group Containers` that may be cleaned.
+public struct GroupContainerRule: Sendable, Hashable {
+    /// The folder directly under `Library/Group Containers`.
+    public let group: String
+    /// The exact folder inside it.
+    public let subfolder: String
+    /// The apps that use the container. None of them may be running.
+    public let ownerBundleIDs: Set<String>
+    public init(group: String, subfolder: String, ownerBundleIDs: Set<String>) {
+        self.group = group
+        self.subfolder = subfolder
+        self.ownerBundleIDs = ownerBundleIDs
+    }
+
+    /// Apple's containers stay closed, and a rule must name a real subfolder and its owners.
+    var isUsable: Bool {
+        !group.isEmpty && !group.contains("/") && !group.lowercased().contains("com.apple")
+            && !ownerBundleIDs.isEmpty && !subfolder.isEmpty
+            && !subfolder.split(separator: "/", omittingEmptySubsequences: false)
+                .contains(where: { ["", ".", ".."].contains($0) })
+    }
+}
+
 /// Decides what may be deleted, and separately, what may be pre-selected for the user.
 ///
 /// Two hard guarantees this type is responsible for:
@@ -83,9 +106,12 @@ public struct SafetyEngine: Sendable {
     private let cloudState: @Sendable (String) -> CloudState?
     /// Lowercased, home-relative. Nil when `~/.dropbox/info.json` cannot be understood.
     private let dropboxFolders: [String]?
+    private let applicationsRoot: String
 
     public init(home: String = NSHomeDirectory(), policy: SafetyPolicy = SafetyPolicy(),
-                cloudState: @escaping @Sendable (String) -> CloudState? = CloudState.system) {
+                cloudState: @escaping @Sendable (String) -> CloudState? = CloudState.system,
+                applicationsRoot: String = "/Applications") {
+        self.applicationsRoot = FS.normalize(applicationsRoot)
         self.home = FS.normalize(home)
         self.policy = policy
         self.cloudState = cloudState
@@ -241,6 +267,84 @@ public struct SafetyEngine: Sendable {
         case containsProtected = "Contains something protected, so the folder is left alone."
         case notFullyChecked = "Sweep could not look at everything inside."
         case dropboxUnreadable = "Sweep cannot read the Dropbox settings, so it cannot tell which folder is Dropbox."
+        case notAnApp = "Not an app Sweep can uninstall."
+        case appleSoftware = "Part of macOS or made by Apple."
+        case notSynced = "Not a single file that syncs through iCloud."
+        case cloudTrash = "In iCloud Drive's Trash. Empty it from Recently Deleted in Finder."
+        case notAllowListed = "Not one of the cache folders Sweep knows how to clean."
+    }
+
+    // MARK: - Narrow exceptions
+    //
+    // Each answers for one feature only. `eligibility` refuses all of these paths and stays so.
+
+    /// May this app bundle be moved to the Trash by the uninstaller? Accepts `X.app` in
+    /// /Applications or ~/Applications, or one folder down (`Utilities/X.app`, `Vendor/X.app`).
+    /// Trash only, never pre-ticked.
+    public func uninstallEligibility(of rawPath: String, runningApps: RunningApps) -> Refusal? {
+        let path = FS.lexical(rawPath)
+        let userApps = home + "/Applications"
+        guard let root = [applicationsRoot, userApps].first(where: { FS.isDescendant(path, of: $0) }) else {
+            return .notAnApp
+        }
+        let parts = path.dropFirst(root.count + 1).split(separator: "/").map { $0.lowercased() }
+        guard (1...2).contains(parts.count), parts.last?.hasSuffix(".app") == true,
+              !parts.dropLast().contains(where: { $0.hasSuffix(".app") }) else { return .notAnApp }
+        if FS.isSymlink(root) || FS.containsSymlink(path, upTo: root) { return .containsSymlink }
+        if root == userApps {
+            if let refusal = pathRefusal(of: path, lifting: "Applications") { return refusal }
+        } else if let refusal = userListRefusal(path) {
+            return refusal
+        }
+        guard let meta = FS.meta(path) else { return .notFound }
+        if let homeVolumeID, FS.volumeIdentifier(of: path) != homeVolumeID { return .differentVolume }
+        // No readable identifier means Sweep cannot tell whose it is or whether it is running.
+        guard meta.isDirectory, let id = InstalledApps.bundleID(atAppPath: path) else { return .notAnApp }
+        if id.lowercased().hasPrefix("com.apple.") { return .appleSoftware }
+        if id == "com.sweep.app" { return .protectedLocation }
+        let running = runningApps.bundleIDs.contains(id) || runningApps.bundlePaths.contains {
+            let other = FS.normalize($0)
+            return other == path || FS.isDescendant(other, of: path)
+        }
+        return running ? .inUse : nil
+    }
+
+    /// True for iCloud Drive's own Trash, which is shown read-only. Deleting from it would remove
+    /// items on every device with no Put Back.
+    public func isCloudTrash(_ path: String) -> Bool {
+        let path = FS.normalize(path).lowercased()
+        let mobile = (home + "/Library/Mobile Documents").lowercased()
+        guard FS.isDescendant(path, of: mobile) else { return false }
+        return path.dropFirst(mobile.count + 1).split(separator: "/").contains(".trash")
+    }
+
+    /// May this synced file be taken out of iCloud? Allows two actions only: "Remove download"
+    /// (eviction, the default), and delete everywhere, which goes to the Trash, is never
+    /// pre-ticked and never `removeItem`. Covers iCloud Drive and synced Desktop and Documents.
+    /// Single files only, and only once macOS says they are uploaded without conflicts.
+    public func icloudEligibility(of rawPath: String, runningApps: RunningApps) -> Refusal? {
+        if isCloudTrash(rawPath) { return .cloudTrash }
+        if let refusal = pathRefusal(of: rawPath, runningApps: runningApps,
+                                     lifting: "Library/Mobile Documents") { return refusal }
+        let path = FS.normalize(rawPath)
+        guard let meta = FS.meta(path) else { return .notFound }
+        guard !meta.isDirectory, let state = cloudState(path) else { return .notSynced }
+        return state.isUploaded == true && state.hasConflicts == false ? nil : .cloudNotReady
+    }
+
+    /// May this Group Containers path be cleaned? Only at or inside a folder on `allowList`, while
+    /// none of its owners is running.
+    public func groupContainerEligibility(of rawPath: String, allowList: [GroupContainerRule],
+                                          runningApps: RunningApps) -> Refusal? {
+        let path = FS.lexical(rawPath)
+        let containers = home + "/Library/Group Containers/"
+        guard let rule = allowList.first(where: {
+            let allowed = containers + $0.group + "/" + $0.subfolder
+            return $0.isUsable && (path == allowed || FS.isDescendant(path, of: allowed))
+        }) else { return .notAllowListed }
+        if !rule.ownerBundleIDs.isDisjoint(with: runningApps.bundleIDs) { return .inUse }
+        return pathRefusal(of: path, runningApps: runningApps, lifting: "Library/Group Containers")
+            ?? contentsRefusal(of: path)
     }
 
     /// True when the item, or a folder it sits in, syncs through iCloud. Removing it removes it
@@ -306,14 +410,8 @@ public struct SafetyEngine: Sendable {
         guard path != home else { return .isHomeRoot }
         guard FS.isDescendant(path, of: home) else { return .outsideHome }
 
-        // A folder that holds something protected would take it along, so both directions count.
-        var holdsProtected = false
-        let lowered = path.lowercased()
-        for p in policy.userProtectedPaths {
-            let n = FS.normalize(p).lowercased()
-            if lowered == n || FS.isDescendant(lowered, of: n) { return .userProtected }
-            if FS.isDescendant(n, of: lowered) { holdsProtected = true }
-        }
+        let listed = userListRefusal(path)
+        if listed == .userProtected { return listed }
 
         let relative = String(path.dropFirst(home.count + 1)).lowercased()
         let components = relative.split(separator: "/").map(String.init)
@@ -333,7 +431,7 @@ public struct SafetyEngine: Sendable {
         if profiles.contains(where: { relative == $0 || FS.isDescendant(relative, of: $0) }), !isProfileCache(path) {
             return .protectedLocation
         }
-        if holdsProtected || (protected + profiles).contains(where: { FS.isDescendant($0, of: relative) }) {
+        if listed != nil || (protected + profiles).contains(where: { FS.isDescendant($0, of: relative) }) {
             return .containsProtected
         }
 
@@ -356,6 +454,18 @@ public struct SafetyEngine: Sendable {
         if let refusal = runningAppRefusal(path: path, runningApps: runningApps) { return refusal }
 
         return nil
+    }
+
+    /// A folder that holds something listed would take it along, so both directions count.
+    private func userListRefusal(_ path: String) -> Refusal? {
+        let lowered = path.lowercased()
+        var holds = false
+        for p in policy.userProtectedPaths {
+            let n = FS.normalize(p).lowercased()
+            if lowered == n || FS.isDescendant(lowered, of: n) { return .userProtected }
+            if FS.isDescendant(n, of: lowered) { holds = true }
+        }
+        return holds ? .containsProtected : nil
     }
 
     private func runningAppRefusal(path: String, runningApps: RunningApps) -> Refusal? {
