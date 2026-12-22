@@ -47,8 +47,8 @@ public enum FullDiskAccess {
     /// What the user loses without it, stated plainly rather than as a scare prompt.
     public static let explanation = """
         Sweep works without Full Disk Access, but macOS will hide some app caches and logs from \
-        it, so scans will find less. Nothing else changes: Sweep still only touches files inside \
-        your home folder, and still moves everything to the Trash.
+        it, so scans will find less. Nothing else changes: cleaning still stays inside your home \
+        folder, and still moves everything to the Trash.
         """
 
     public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!

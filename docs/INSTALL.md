@@ -87,6 +87,9 @@ Sweep still works and simply finds less.
 The only exception is emptying the Trash itself, which is permanent by nature. Sweep says so
 before doing it.
 
+To remove another app, choose **Uninstall an App…**. It lists the app and its files, and moves what
+you leave ticked to the Trash.
+
 ## Uninstalling Sweep
 
 Drag `/Applications/Sweep.app` to the Trash. Sweep installs no helper tool, no background agent,

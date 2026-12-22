@@ -60,6 +60,7 @@ final class AppModel {
     /// Protection runs as a scope of the same scan, not a separate app.
     let protection = ProtectionModel()
     let updates = UpdateModel()
+    let uninstaller = UninstallModel()
 
     private let orchestrator = ScanOrchestrator()
     private let historyStore = HistoryStore()
@@ -81,10 +82,14 @@ final class AppModel {
             guard let self else { return [] }
             return TrustControls.active(settings.trustRules, needsReview: settingsNeedReview)
         }
-        protection.onQuarantined = { [weak self] paths in
-            guard let self, let removed = report?.remove(under: paths) else { return }
-            for item in removed { selection.set(item, to: false) }
+        protection.onQuarantined = { [weak self] paths in self?.dropRows(under: paths) }
+        uninstaller.safety = { [weak self] in
+            guard let self, uninstallBlocked == nil else { return nil }
+            return SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy())
         }
+        uninstaller.runningApps = { [weak self] in self?.runningApps() ?? .none }
+        uninstaller.finished = { [weak self] report in await self?.uninstalled(report) ?? false }
+        uninstaller.putBack = { [weak self] in self?.refreshStorage() }
     }
 
     // MARK: - Derived
@@ -93,12 +98,16 @@ final class AppModel {
         (report?.allItems ?? []).filter { selection.contains($0.id) }
     }
     var selectedBytes: Int64 { selection.bytes }
-    var isBusy: Bool { phase == .scanning || phase == .cleaning || isUndoing }
+    var isBusy: Bool { phase == .scanning || phase == .cleaning || isUndoing || uninstaller.isWorking }
+    var uninstallBlocked: String? {
+        UninstallBlock.reason(busy: isBusy || protection.isWorking, settingsNeedReview: settingsNeedReview,
+                              recoveryFinished: recoveryFinished)
+    }
 
     /// False while quitting to install an update would cut work off or take away Put Back.
     var safeToQuit: Bool {
         !isBusy && !protection.isWorking
-            && !canUndo && recoveryFinished
+            && !canUndo && !uninstaller.canUndo && recoveryFinished
             && (recoveredResult != nil || recoveredRestorable.isEmpty)
     }
 
@@ -284,6 +293,20 @@ final class AppModel {
         let apps = NSWorkspace.shared.runningApplications
         return RunningApps(bundleIDs: Set(apps.compactMap(\.bundleIdentifier)),
                            bundlePaths: Set(apps.compactMap { $0.bundleURL?.path }))
+    }
+
+    private func dropRows(under paths: Set<String>) {
+        guard let removed = report?.remove(under: paths) else { return }
+        for item in removed { selection.set(item, to: false) }
+    }
+
+    /// An uninstall is a cleanup: same history, and its rows leave the results.
+    private func uninstalled(_ run: CleanupReport) async -> Bool {
+        let saved = await historyStore.record(run)
+        history = await historyStore.all()
+        dropRows(under: run.movedPaths)
+        refreshStorage()
+        return saved
     }
 
     // MARK: - Selection

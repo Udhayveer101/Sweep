@@ -154,7 +154,7 @@ public struct SafetyEngine: Sendable {
         ".aws",
         ".kube",
         ".docker/config.json",
-        "Applications",                      // Sweep does not uninstall apps
+        "Applications",                      // Cleaning leaves apps alone; see uninstallEligibility
         // Synced by someone else's service: deleting here deletes there. See also `isCloudFolder`.
         "Library/CloudStorage",
         ".dropbox",
@@ -269,7 +269,7 @@ public struct SafetyEngine: Sendable {
     // MARK: - Eligibility (the hard gate)
 
     public enum Refusal: String, Sendable, Error {
-        case outsideHome = "Outside your home folder. Sweep only ever touches files you own."
+        case outsideHome = "Outside your home folder. Cleaning stays inside it."
         case protectedLocation = "In a protected location."
         case userProtected = "You added this path to Sweep's protected list."
         case containsSymlink = "Path contains a symbolic link."
