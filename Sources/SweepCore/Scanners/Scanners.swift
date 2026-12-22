@@ -405,23 +405,38 @@ public struct LargeFileScanner: CleanupScanner {
         return result
     }
 
+    /// Bundles, libraries and disks are one thing to the user: nothing inside is offered.
+    static func isOneObject(_ dir: String) -> Bool {
+        let ext = (dir as NSString).pathExtension.lowercased()
+        if ext.isEmpty { return false }
+        // Not every Mac has the app that declares these as packages.
+        if SafetyEngine.isMediaLibrary(dir) || SafetyEngine.isDataName(dir)
+            || ["git", "backupbundle", "backupdb"].contains(ext) { return true }
+        // A folder macOS cannot be asked about is left closed.
+        return (try? URL(fileURLWithPath: dir).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? true
+    }
+
     private func walk(_ dir: String, depth: Int, cutoff: Date, ctx: ScanContext, into result: inout CategoryResult) {
         guard depth < ctx.limits.maxDepth, !Task.isCancelled, !ctx.safety.blocksWalk(dir) else { return }
-        guard case .success(let entries) = FS.children(of: dir) else {
-            if case .failure(let skip) = FS.children(of: dir) { result.skipped.append(skip) }
+        let entries: [String]
+        switch FS.children(of: dir) {
+        case .success(let found): entries = found
+        case .failure(let skip):
+            result.skipped.append(skip)
             return
         }
         for entry in entries {
             if Task.isCancelled { return }
             guard !FS.isSymlink(entry), let m = FS.meta(entry) else { continue }
             if m.isDirectory {
-                // Bundles (.app, .photoslibrary, .rtfd) are single user-facing objects, not folders to walk.
-                if (entry as NSString).pathExtension.isEmpty {
+                if !Self.isOneObject(entry) {
                     walk(entry, depth: depth + 1, cutoff: cutoff, ctx: ctx, into: &result)
                 }
                 continue
             }
             guard m.bytes >= minimumBytes, m.modified < cutoff else { continue }
+            // An open date is only reported when it can be trusted, and can only take a file off the list.
+            if let opened = ctx.metadata.evidence(for: entry).lastUsed, opened >= cutoff { continue }
             if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
