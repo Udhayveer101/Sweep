@@ -35,3 +35,40 @@ struct SpotlightEvidenceTests {
         #expect(evidence.confidence(for: .staleInstallers) == .low)
     }
 }
+
+/// Stands in for iCloud: everything at or under `root` syncs.
+func syncing(_ root: String, _ state: CloudState = CloudState()) -> @Sendable (String) -> CloudState? {
+    { $0 == root || FS.isDescendant($0, of: root) ? state : nil }
+}
+
+@Suite("Safety rules: iCloud sync")
+struct CloudSyncTests {
+    let old = UsageEvidence(modified: Date().addingTimeInterval(-400 * days),
+                            added: Date().addingTimeInterval(-400 * days))
+
+    @Test("A synced item is never pre-ticked in any category, and says why")
+    func neverPreTicked() {
+        let f = Fixture()
+        let desktop = f.dir("Desktop")
+        // Only the folder answers: the item inherits it from its ancestor.
+        let engine = SafetyEngine(home: f.root, cloudState: { $0 == desktop ? CloudState() : nil })
+        let path = f.file("Desktop/App.dmg")
+        for category in SweepCategory.allCases {
+            let v = engine.classify(path: path, category: category, evidence: old, bytes: 500_000_000,
+                                    attribution: .exactBundleID)
+            #expect(v.risk != .safe, "\(category)")
+            #expect(v.rationale.contains { $0.detail.contains("on all devices") }, "\(category)")
+        }
+    }
+
+    @Test("A file that is not uploaded, or is in conflict, is never offered")
+    func notUploaded() {
+        let f = Fixture()
+        let path = f.file("Desktop/draft.mov")
+        for state in [CloudState(isUploaded: false), CloudState(hasConflicts: true)] {
+            let engine = SafetyEngine(home: f.root, cloudState: syncing(path, state))
+            #expect(engine.eligibility(of: path) == .cloudNotReady)
+        }
+        #expect(SafetyEngine(home: f.root, cloudState: syncing(path)).eligibility(of: path) == nil)
+    }
+}

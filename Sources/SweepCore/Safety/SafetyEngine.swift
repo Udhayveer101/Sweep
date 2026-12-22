@@ -49,6 +49,26 @@ public struct SafetyPolicy: Sendable, Hashable, Codable {
     }
 }
 
+/// How a synced item stands with iCloud. Nil from the provider means the item does not sync.
+/// A nil field means macOS did not say.
+public struct CloudState: Sendable, Equatable {
+    public var isUploaded: Bool?
+    public var hasConflicts: Bool?
+    public init(isUploaded: Bool? = true, hasConflicts: Bool? = false) {
+        self.isUploaded = isUploaded
+        self.hasConflicts = hasConflicts
+    }
+
+    /// Asked per item, never guessed from the path: Desktop and Documents sync too.
+    public static func system(of path: String) -> CloudState? {
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey,
+                                         .ubiquitousItemHasUnresolvedConflictsKey]
+        guard let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: keys),
+              v.isUbiquitousItem == true else { return nil }
+        return CloudState(isUploaded: v.ubiquitousItemIsUploaded, hasConflicts: v.ubiquitousItemHasUnresolvedConflicts)
+    }
+}
+
 /// Decides what may be deleted, and separately, what may be pre-selected for the user.
 ///
 /// Two hard guarantees this type is responsible for:
@@ -60,10 +80,13 @@ public struct SafetyEngine: Sendable {
     public let home: String
     public let policy: SafetyPolicy
     private let homeVolumeID: String?
+    private let cloudState: @Sendable (String) -> CloudState?
 
-    public init(home: String = NSHomeDirectory(), policy: SafetyPolicy = SafetyPolicy()) {
+    public init(home: String = NSHomeDirectory(), policy: SafetyPolicy = SafetyPolicy(),
+                cloudState: @escaping @Sendable (String) -> CloudState? = CloudState.system) {
         self.home = FS.normalize(home)
         self.policy = policy
+        self.cloudState = cloudState
         self.homeVolumeID = FS.volumeIdentifier(of: self.home)
     }
 
@@ -111,6 +134,18 @@ public struct SafetyEngine: Sendable {
         case inUse = "In use by a running application."
         case notFound = "No longer exists."
         case changed = "Changed since it was scanned."
+        case cloudNotReady = "iCloud has not finished uploading this, or it is in conflict."
+    }
+
+    /// True when the item, or a folder it sits in, syncs through iCloud. Removing it removes it
+    /// on every device, so it is never pre-selected.
+    public func isSynced(_ path: String) -> Bool {
+        var current = FS.normalize(path)
+        while FS.isDescendant(current, of: home) {
+            if cloudState(current) != nil { return true }
+            current = (current as NSString).deletingLastPathComponent
+        }
+        return false
     }
 
     /// The single authority on "may this path be deleted at all". Called at scan time *and*
@@ -151,6 +186,11 @@ public struct SafetyEngine: Sendable {
         // sibling) must not be deleted through the home-scope assumption.
         if let homeVolumeID, let v = FS.volumeIdentifier(of: path), v != homeVolumeID {
             return .differentVolume
+        }
+
+        // Only a definite "not yet" refuses here; `icloudEligibility` demands a definite "done".
+        if let state = cloudState(path), state.isUploaded == false || state.hasConflicts == true {
+            return .cloudNotReady
         }
 
         if let refusal = runningAppRefusal(path: path, runningApps: runningApps) { return refusal }
@@ -204,6 +244,7 @@ public struct SafetyEngine: Sendable {
         var rationale = evidence.statements(now: now, category: category)
         let threshold = ageThreshold(for: category)
         let ageDays = evidence.daysSinceModified(now: now)
+        let synced = isSynced(path)
 
         func verdict(_ risk: Risk, _ rule: String, _ detail: String) -> Verdict {
             rationale.insert(Rationale(rule: rule, detail: detail), at: 0)
@@ -220,6 +261,12 @@ public struct SafetyEngine: Sendable {
                     rule: "Active",
                     detail: "The owning application is running, so this is left for you to decide."))
                 final = .review
+            }
+            if synced {
+                rationale.append(Rationale(
+                    rule: "Synced with iCloud",
+                    detail: "Deleting it removes it on all devices."))
+                if final == .safe { final = .review }
             }
             return Verdict(risk: final, confidence: confidence, rationale: rationale)
         }
