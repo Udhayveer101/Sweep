@@ -323,13 +323,19 @@ final class AppModel {
 
     /// Saves the row's path and takes it out of the results. The row stays if that fails.
     func neverShow(_ item: Item) {
-        guard phase == .results, !settingsNeedReview, let report else { return }
+        guard phase == .results, !settingsNeedReview, report != nil else { return }
         let before = settings.neverShow
         settings.neverShow = NeverShow.adding(item.path, to: before)
         guard saveSettings() else {
             settings.neverShow = before
             return
         }
+        applyNeverShow()
+    }
+
+    /// Takes the hidden rows, and their ticks, out of the results on screen.
+    private func applyNeverShow() {
+        guard let report else { return }
         let shown = NeverShow.apply(settings, needsReview: false, to: report)
         let kept = Set(shown.report.allItems.map(\.id))
         for gone in report.allItems where !kept.contains(gone.id) { selection.set(gone, to: false) }
@@ -533,6 +539,8 @@ final class AppModel {
         }
         settingsNeedReview = false
         settingsProblem = nil
+        // Rows listed while nothing could be hidden leave now, before cleaning is allowed.
+        applyNeverShow()
     }
 
     /// Turns the protection pass on or off for future scans, and persists the choice.

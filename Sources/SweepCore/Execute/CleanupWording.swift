@@ -35,7 +35,8 @@ extension CleanupReport {
 extension ScanReport {
     /// The one collapsed line for what was found and not offered. Nil when nothing was hidden.
     public var hiddenLine: String? {
-        guard hiddenCount > 0 else { return nil }
+        // Said by the list of protected items instead, when there is one.
+        guard hiddenCount > 0, protectedItems.isEmpty else { return nil }
         return "\(hiddenCount) protected item(s), \(Format.bytes(hiddenBytes)), hidden in the folders Sweep checks"
     }
 }

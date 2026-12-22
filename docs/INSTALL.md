@@ -39,7 +39,9 @@ Cleaning never removes any of these:
 - Mail, Messages, Safari, Calendars, accounts, and iPhone or iPad backups.
 - Photos, music, TV, video and audio-project libraries, and Lightroom catalogues.
 - Browser and editor profiles. Only their caches are listed, never pre-selected.
-- App preferences, shared app data (Group Containers) and Sweep's own files.
+- App preferences and Sweep's own files.
+- Shared app data (Group Containers), except Microsoft Office's shared cache, which is never
+  pre-selected.
 - Anything belonging to an app that is running.
 - Anything you add under **Settings → Protected paths**.
 
