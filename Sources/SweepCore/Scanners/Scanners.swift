@@ -47,7 +47,8 @@ extension ScanContext {
                     rationale: verdict.rationale,
                     autoSelected: false,
                     owningBundleID: bundleID,
-                    attribution: attribution)
+                    attribution: attribution,
+                    measured: Item.Measurement(agg))
     }
 
     /// Lists a scanner root, recording an unreadable root distinctly from an empty one.

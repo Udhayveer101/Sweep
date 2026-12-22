@@ -109,6 +109,23 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
     public let owningBundleID: String?
     /// How confidently the item was attributed to an app. Nil when attribution does not apply.
     public let attribution: Attribution?
+    /// What the scan's size walk saw, so the cleanup can tell whether the tree is still the same.
+    public let measured: Measurement?
+
+    public struct Measurement: Codable, Sendable, Hashable {
+        public let fileCount: Int
+        public let bytes: Int64
+        public let newest: Date
+        public let identity: FS.FileIdentity?
+        public let incomplete: FS.Incomplete?
+        public init(_ walk: FS.Aggregate) {
+            fileCount = walk.fileCount
+            bytes = walk.bytes
+            newest = walk.newestModification
+            identity = walk.identity
+            incomplete = walk.incomplete
+        }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -124,7 +141,8 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         rationale: [Rationale],
         autoSelected: Bool = false,
         owningBundleID: String? = nil,
-        attribution: Attribution? = nil
+        attribution: Attribution? = nil,
+        measured: Measurement? = nil
     ) {
         self.id = id
         self.category = category
@@ -140,6 +158,7 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         self.autoSelected = autoSelected
         self.owningBundleID = owningBundleID
         self.attribution = attribution
+        self.measured = measured
     }
 
     /// Whether the user may tick this at all. The executor refuses the same two tiers, so ticking
@@ -150,7 +169,8 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes,
              modified: modified, fileCount: fileCount, risk: risk, confidence: confidence,
              evidence: evidence, rationale: rationale,
-             autoSelected: autoSelected, owningBundleID: owningBundleID, attribution: attribution)
+             autoSelected: autoSelected, owningBundleID: owningBundleID, attribution: attribution,
+             measured: measured)
     }
 }
 

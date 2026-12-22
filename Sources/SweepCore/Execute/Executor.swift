@@ -5,6 +5,8 @@ import Foundation
 public struct CleanupExecutor: Sendable {
     public let safety: SafetyEngine
     let disposal: Disposal
+    /// Longest the look through one item may take. Running out skips the item.
+    var recheckSeconds: TimeInterval = 30
 
     public init(safety: SafetyEngine) {
         self.init(safety: safety, disposal: .system)
@@ -39,27 +41,63 @@ public struct CleanupExecutor: Sendable {
         item.category == .trash && FS.isDescendant(FS.lexical(item.path), of: safety.home + "/.Trash")
     }
 
+    /// The outcome of looking at an item again, immediately before it is touched.
+    enum Check {
+        case ready(FS.Aggregate)
+        case blocked(String)
+    }
+
     /// Re-checks everything that could have changed between the scan and now.
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
-    func revalidate(_ item: Item, runningApps: RunningApps) -> String? {
+    func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
         if let refusal = safety.eligibility(of: item.path, runningApps: runningApps) {
-            return refusal.rawValue
+            return .blocked(refusal.rawValue)
         }
-        guard let meta = FS.meta(item.path) else { return SafetyEngine.Refusal.notFound.rawValue }
-        if FS.isSymlink(item.path) { return SafetyEngine.Refusal.containsSymlink.rawValue }
-        // A directory that grew, or a file whose contents changed, is no longer the thing the
-        // user reviewed. Directories legitimately fluctuate, so only a newer modification date
-        // on a plain file is treated as disqualifying; growth beyond 25% disqualifies either.
-        if !meta.isDirectory, meta.modified > item.modified.addingTimeInterval(1) {
-            return SafetyEngine.Refusal.changed.rawValue
+        guard FS.exists(item.path) else { return .blocked(SafetyEngine.Refusal.notFound.rawValue) }
+        if FS.isSymlink(item.path) { return .blocked(SafetyEngine.Refusal.containsSymlink.rawValue) }
+
+        // The whole tree, with no cap on depth or files: whatever is not looked at here would
+        // be removed unseen. Only time is capped, and running out leaves the item alone.
+        let walk = FS.aggregate(item.path, limits: FS.WalkLimits(
+            maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds))
+        if let reason = unseen(walk) { return .blocked(reason) }
+
+        let changed = Check.blocked(SafetyEngine.Refusal.changed.rawValue)
+        guard let scanned = item.measured else {
+            return walk.newestModification > item.modified.addingTimeInterval(1) ? changed : .ready(walk)
         }
-        if meta.isDirectory {
-            let recheck = FS.aggregate(item.path, limits: FS.WalkLimits(maxDepth: 6, maxEntries: 20_000))
-            if recheck.newestModification > item.modified.addingTimeInterval(1) {
-                return SafetyEngine.Refusal.changed.rawValue
-            }
+        if scanned.incomplete != nil {
+            return .blocked("The scan could not see all of it, so Sweep cannot tell whether it changed.")
         }
-        return nil
+        guard walk.fileCount == scanned.fileCount, walk.bytes == scanned.bytes,
+              walk.newestModification == scanned.newest, walk.identity == scanned.identity
+        else { return changed }
+        return .ready(walk)
+    }
+
+    /// Why a walk cannot be trusted to have seen everything, or nil when it did.
+    private func unseen(_ walk: FS.Aggregate) -> String? {
+        switch walk.incomplete {
+        case .timedOut:
+            return "It holds too many files to look through within \(Int(recheckSeconds)) seconds, so it was left alone."
+        case .cancelled:
+            return "The cleanup was stopped before Sweep finished looking through it."
+        case .unreadable:
+            return "Part of it could not be read, so Sweep cannot tell what is inside."
+        case .tooManyFiles, .tooDeep:
+            return "Sweep could not look through all of it."
+        case nil:
+            break
+        }
+        // Not every unseen part marks the walk incomplete.
+        if walk.skipped.contains(where: { $0.reason == .cloudOnly }) {
+            return "Part of it is only in iCloud, so Sweep could not look through it."
+        }
+        if walk.skipped.contains(where: { $0.reason == .crossedVolume }) {
+            return "It has another disk mounted inside it."
+        }
+        if !walk.skipped.isEmpty { return SafetyEngine.Refusal.changed.rawValue }
+        return walk.identity == nil ? SafetyEngine.Refusal.notFound.rawValue : nil
     }
 
     /// Executes the given items. Cancellation stops before the next item; anything already
@@ -83,7 +121,7 @@ public struct CleanupExecutor: Sendable {
                     reason: "Sweep does not delete items classified as \(item.risk.rawValue)."))
                 continue
             }
-            if let reason = revalidate(item, runningApps: runningApps) {
+            if case .blocked(let reason) = revalidate(item, runningApps: runningApps) {
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
                     bytes: item.bytes, status: .skipped, reason: reason))
