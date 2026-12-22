@@ -345,3 +345,60 @@ struct SystemCheckTests {
         #expect(ProtectionContext.defaultRoots(home: f.root).contains("/Users/Shared"))
     }
 }
+
+@Suite("Browser policies and extensions")
+struct BrowserPolicyTests {
+
+    private func plist(_ f: Fixture, _ relative: String, _ value: [String: Any]) throws {
+        f.dir((relative as NSString).deletingLastPathComponent)
+        try PropertyListSerialization.data(fromPropertyList: value, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.root + "/" + relative))
+    }
+
+    @Test("Forced extensions, pages, search and proxies are named; harmless settings are not")
+    func policies() throws {
+        let f = Fixture("policies")
+        try plist(f, "Library/Managed Preferences/a/com.google.Chrome.plist",
+                  ["ExtensionInstallForcelist": ["x;https://secret.test"], "ProxyMode": "fixed_servers"])
+        try plist(f, "Library/Managed Preferences/com.brave.Browser.plist",
+                  ["ExtensionSettings": ["*": ["installation_mode": "blocked"]], "ProxyMode": "system"])
+        try plist(f, "Library/Preferences/com.microsoft.Edge.plist", ["HomepageLocation": "https://secret.test"])
+        let result = BrowserPolicies(home: f.root + "/home", systemRoot: f.root).run()
+        #expect(result.notes.count == 2)
+        #expect(result.notes.contains { $0.detail.contains("installs extensions, sets a proxy") })
+        #expect(!result.notes.contains { $0.detail.contains("secret") })
+        #expect(result.unchecked.isEmpty)
+    }
+
+    @Test("Safari and Firefox extensions are listed with what they may do")
+    func inventory() throws {
+        let f = Fixture("extensions")
+        f.dir("Library/Application Support/Firefox/Profiles/p")
+        try #"{"addons":[{"id":"a@b","type":"extension","location":"app-profile","defaultLocale":{"name":"A"},"userPermissions":{"permissions":["cookies","storage"],"origins":["<all_urls>"]}},{"id":"c","type":"extension","location":"app-builtin"}]}"#
+            .write(toFile: f.root + "/Library/Application Support/Firefox/Profiles/p/extensions.json",
+                   atomically: true, encoding: .utf8)
+        let found = BrowserExtensionInventory(home: f.root, runTool: { _, arguments in
+            CommandOutput(status: 0, text: arguments.last == "com.apple.Safari.web-extension"
+                ? "+    com.bad.ext(1.0)\tU\t2026-01-01\t/Applications/B.app/Contents/PlugIns/B.appex\n"
+                : "  (no matches)\n")
+        }).enumerate()
+        #expect(found.extensions.map(\.identifier).sorted() == ["a@b", "com.bad.ext"])
+        #expect(found.extensions.first { $0.identifier == "a@b" }?.broadPermissions == ["<all_urls>", "cookies"])
+    }
+
+    @Test("A blocked identifier is noted only with its own team in Safari")
+    func blocked() async throws {
+        let f = Fixture("extensions-blocked")
+        func noted(team: String) async throws -> Int {
+            try await MalwareScanner().scan(context: ProtectionContext(
+                home: f.root, roots: [], scanSystemDomains: false, appleBlockedExtensions: ["com.bad.ext": ["T"]],
+                signature: { _ in fakeSignature(.developerID, teamID: team) },
+                runTool: { _, arguments in
+                    CommandOutput(status: 0, text: arguments.last == "com.apple.Safari.extension"
+                        ? "     com.bad.ext(1)\tU\td\t/x/B.appex\n" : "")
+                })).review?.count ?? 0
+        }
+        #expect(try await noted(team: "T") == 1)
+        #expect(try await noted(team: "OTHER") == 0)
+    }
+}
