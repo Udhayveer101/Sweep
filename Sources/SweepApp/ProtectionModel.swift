@@ -28,6 +28,11 @@ final class ProtectionModel {
     var removed: [QuarantineEntry] = []
     /// Set when the quarantine record cannot be read.
     var journalProblem: String?
+    /// How far each quarantine record can be believed. Unverified ones are restored only with
+    /// `confirmed: true`; tampered ones only with `restore(_:into:)`.
+    var entryTrust: [UUID: QuarantineTrust] = [:]
+    /// Files of Sweep's own that failed their signature, in words for the screen.
+    var tamperWarnings: [String] = []
     var xprotect: XProtectStatus?
     var definitions: DefinitionsVersion?
     /// Findings the user has selected to quarantine.
@@ -37,6 +42,10 @@ final class ProtectionModel {
     var restorable: [QuarantineEntry] = []
     var updating = false
     var updateProblems: [(feed: String, reason: String)] = []
+    /// A threat-feed key is saved and can be read. False means: ask for it.
+    private(set) var hasFeedKey = false
+    /// Set when the key the user typed could not be saved.
+    var feedKeyProblem: String?
     /// Set when Sweep's own signature no longer checks out. Shown before any verdict.
     var selfProblem: String?
     /// Set when rule sets failed to load, so the UI can say the scan was narrower than intended.
@@ -64,6 +73,8 @@ final class ProtectionModel {
         await checkSelf()
         xprotect = XProtectStatus.read()
         definitions = DefinitionsStore.load().version
+        hasFeedKey = Integrity.app?.feedKey != nil
+        refreshWarnings()
         await refreshQuarantine()
     }
 
@@ -77,7 +88,12 @@ final class ProtectionModel {
         alert.runModal()
     }
 
+    private func refreshWarnings() {
+        tamperWarnings = [baselineStore.problem(), DefinitionsStore.load().problem].compactMap { $0 }
+    }
+
     private func refreshQuarantine() async {
+        entryTrust = await quarantineStore.trust()
         quarantined = await quarantineStore.entries()
         removed = await quarantineStore.removedEntries()
         journalProblem = await quarantineStore.journalProblem()
@@ -153,6 +169,7 @@ final class ProtectionModel {
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
             baselineStore.establishIfNeeded(from: result, rulesLoaded: prepared.rulesLoaded)
+            refreshWarnings()
         } catch is MalwareScanner.AlreadyScanning {
             run.fail("Another malware check was still running. Wait a moment, then check again.", run: id)
         } catch {
@@ -198,13 +215,24 @@ final class ProtectionModel {
         selection.subtract(items.filter { handled.contains($0.path) }.map(\.id))
     }
 
-    func restore(_ entry: QuarantineEntry) async {
+    /// Refused, naming the destination, for an unverified record until `confirmed`.
+    func restore(_ entry: QuarantineEntry, confirmed: Bool = false) async {
         moving = true
         defer { moving = false }
-        let outcome = await quarantineStore.restore(entry)
-        outcomes = [outcome]
+        finishRestore(await quarantineStore.restore(entry, confirmed: confirmed), of: entry)
         await refreshQuarantine()
-        restorable.removeAll { $0.id == entry.id }
+    }
+
+    /// Puts it in a folder the user chose, not able to run.
+    func restore(_ entry: QuarantineEntry, into folder: String) async {
+        moving = true
+        defer { moving = false }
+        finishRestore(await quarantineStore.restore(entry, into: folder), of: entry)
+        await refreshQuarantine()
+    }
+
+    private func finishRestore(_ outcome: QuarantineOutcome, of entry: QuarantineEntry) {
+        if outcome.status == .restored { restorable.removeAll { $0.id == entry.id } }
     }
 
     func moveToTrash(_ entry: QuarantineEntry) async {
@@ -218,6 +246,15 @@ final class ProtectionModel {
 
     // MARK: - Definitions
 
+    /// Saves what was typed into the feed key field; an empty string forgets the key.
+    @discardableResult
+    func saveFeedKey(_ key: String) -> Bool {
+        let saved = Integrity.app?.saveFeedKey(key) ?? false
+        feedKeyProblem = saved ? nil : "Sweep could not save the key in your Keychain. Enter it again."
+        hasFeedKey = Integrity.app?.feedKey != nil
+        return saved
+    }
+
     /// Updates definitions, then re-checks quarantine against them.
     ///
     /// The re-check is the point: an item that no longer matches was a false positive, and it
@@ -226,10 +263,12 @@ final class ProtectionModel {
         updating = true
         defer { updating = false }
 
-        let updater = DefinitionsUpdater(authKey: authKey)
+        // `authKey` is a key still waiting in the settings file for the Keychain to take it.
+        let updater = DefinitionsUpdater(authKey: Integrity.app?.feedKey ?? authKey)
         let result = await updater.update()
         definitions = result.version
         updateProblems = result.problems
+        refreshWarnings()
 
         guard result.changedAnything else { return }
         let store = DefinitionsStore.load()
