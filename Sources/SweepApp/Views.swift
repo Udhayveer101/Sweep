@@ -1171,7 +1171,8 @@ struct SettingsReviewBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Check your protected list before cleaning", systemImage: "exclamationmark.triangle")
                     .font(.headline)
-                Text("Sweep could not read its settings file, so folders you protected may be missing from this list. Cleaning is off until you confirm it. The old file is kept.")
+                Text([model.settingsProblem, "Cleaning is off until you confirm this list."]
+                    .compactMap { $0 }.joined(separator: " "))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.settings.protectedPaths.isEmpty {
@@ -1187,6 +1188,16 @@ struct SettingsReviewBanner: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.1))
+        } else if let problem = model.settingsProblem {
+            // Nothing is blocked, but a changed copy must not go unsaid.
+            HStack {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                Spacer()
+                Button("OK") { model.settingsProblem = nil }
+            }
+            .padding(16)
             .background(.orange.opacity(0.1))
         }
     }

@@ -29,6 +29,8 @@ final class AppModel {
     /// The settings file could not be read, so the protected list may be incomplete. Cleaning is
     /// blocked until the user has looked at it.
     var settingsNeedReview: Bool
+    /// Why the settings could not be taken as they were, in words for the banner.
+    var settingsProblem: String?
     var fullDiskAccess: FullDiskAccess.Status = .indeterminate
     var history: [CleanupReport] = []
     /// Until then an empty list means "not read yet", not "no cleanups".
@@ -71,6 +73,7 @@ final class AppModel {
         let loaded = Settings.open(at: Settings.defaultURL)
         settings = loaded.settings
         settingsNeedReview = loaded.needsReview
+        settingsProblem = loaded.problem
         protection.onQuarantined = { [weak self] paths in
             guard let self, let removed = report?.remove(under: paths) else { return }
             for item in removed { selection.set(item, to: false) }
@@ -464,6 +467,7 @@ final class AppModel {
             return
         }
         settingsNeedReview = false
+        settingsProblem = nil
     }
 
     /// Turns the protection pass on or off for future scans, and persists the choice.
