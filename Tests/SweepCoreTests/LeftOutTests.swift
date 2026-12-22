@@ -88,6 +88,7 @@ struct ReadOnlyExtrasTests {
         let name = "com.apple.TimeMachine.2026-12-01-101010.local"
         #expect(check(0, "Snapshots for disk /:\n\(name)\n") == .listed([name]))
         #expect(check(0, "Snapshots for disk /:\n") == .listed([]))
+        #expect(check(0, "Snapshots for volume group containing disk /:\n\(name)\n") == .listed([name]))
         #expect(check(1, "Snapshots for disk /:\n") == .couldNotCheck)
         #expect(check(0, "tmutil: something went wrong") == .couldNotCheck)
         #expect(LocalSnapshots.check { _, _, _ in nil } == .couldNotCheck)
