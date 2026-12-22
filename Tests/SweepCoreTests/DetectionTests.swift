@@ -41,6 +41,18 @@ struct TrustBaselineBuildTests {
         #expect(!store.establishIfNeeded(from: report, rulesLoaded: true))
     }
 
+    @Test("Code whose revocation could not be checked is not recorded as clean")
+    func offlineIsNotClean() async throws {
+        let f = Fixture("detect-baseline-offline")
+        f.file("tools/a.sh", bytes: 10)
+        let report = try await MalwareScanner().scan(context: scanContext(f) { _ in
+            var signature = fakeSignature(.unverifiedSigner, cdhash: "a")
+            signature.revocationUnknown = true
+            return signature
+        })
+        #expect(report.cleanCDHashes == [])
+    }
+
     @Test("A scan cut short gives no baseline")
     func incomplete() async throws {
         let f = Fixture("detect-baseline-cut")
