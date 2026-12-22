@@ -516,7 +516,8 @@ public struct SafetyEngine: Sendable {
         attribution: Attribution?,
         now: Date = Date(),
         runningApps: RunningApps = .none,
-        contents: FS.Aggregate? = nil
+        contents: FS.Aggregate? = nil,
+        doubt: String? = nil
     ) -> Verdict {
         func refused(_ refusal: Refusal) -> Verdict {
             Verdict(risk: .protected, confidence: .high,
@@ -533,6 +534,10 @@ public struct SafetyEngine: Sendable {
         let ageDays = evidence.daysSinceModified(now: now)
         // Reasons that keep an item from being pre-selected, whatever its category.
         var holds: [Rationale] = []
+        // Only the leftover scanner passes this: it could not show the owner is gone.
+        if let doubt {
+            holds.append(Rationale(rule: "May still be in use", detail: doubt))
+        }
         if isSynced(path) {
             holds.append(Rationale(rule: "Synced with iCloud", detail: "Deleting it removes it on all devices."))
         }

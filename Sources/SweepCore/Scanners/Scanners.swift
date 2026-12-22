@@ -10,6 +10,7 @@ extension ScanContext {
                   displayName: String? = nil,
                   attribution: Attribution? = nil,
                   owningBundleID: String? = nil,
+                  doubt: String? = nil,
                   into skipped: inout [SkipRecord]) -> Item? {
         guard FS.exists(path) else {
             skipped.append(SkipRecord(path: path, reason: .vanished))
@@ -34,7 +35,7 @@ extension ScanContext {
 
         let verdict = safety.classify(
             path: path, category: category, evidence: evidence, bytes: agg.bytes,
-            attribution: attribution, now: now, runningApps: runningApps, contents: agg)
+            attribution: attribution, now: now, runningApps: runningApps, contents: agg, doubt: doubt)
         guard verdict.risk != .protected else { return nil }
 
         return Item(category: category,
@@ -258,7 +259,8 @@ public struct LeftoverScanner: CleanupScanner {
                 if let item = ctx.makeItem(path: entry, category: category,
                                            displayName: displayName(folder: folderName, declared: declared),
                                            attribution: match.attribution,
-                                           owningBundleID: match.bundleID, into: &result.skipped) {
+                                           owningBundleID: match.bundleID, doubt: match.doubt,
+                                           into: &result.skipped) {
                     result.items.append(item)
                 }
             }
@@ -272,23 +274,22 @@ public struct LeftoverScanner: CleanupScanner {
     }
 
     /// Nil when the folder is *not* an orphan (its app is installed, or we cannot tell).
+    /// `doubt` says why absence is uncertain, which keeps the item unselected.
     func orphanMatch(identity: String, folderName: String, declared: Bool,
-                     installed: InstalledApps) -> (attribution: Attribution, bundleID: String?)? {
-        if InstalledApps.looksLikeBundleID(identity) {
-            if installed.bundleIDs.contains(identity) { return nil }
-            // Versioned or suffixed identifiers: com.vendor.App.helper belongs to com.vendor.App.
-            if installed.bundleIDs.contains(where: { identity.hasPrefix($0 + ".") }) { return nil }
-            // A folder named for an app whose bundle ID we never read (unreadable Info.plist)
-            // but whose name matches an installed app.
-            if let leaf = identity.split(separator: ".").last.map(String.init)?.lowercased(),
-               installed.names.contains(leaf) { return nil }
-            // A container that states its own owner is the strongest signal available.
-            return (declared ? .exactBundleID : .exactBundleID, identity)
+                     installed: InstalledApps) -> (attribution: Attribution, bundleID: String?, doubt: String?)? {
+        var owner = installed.owner(of: identity)
+        // A container keeps its folder name when its declared owner changes.
+        if owner != .installed, folderName != identity {
+            let byName = installed.owner(of: folderName)
+            if byName != .absent { owner = byName }
         }
-        let lowered = folderName.lowercased()
-        if installed.names.contains(lowered) { return nil }
-        if installed.names.contains(where: { lowered.hasPrefix($0) || $0.hasPrefix(lowered) }) { return nil }
-        return (.nameHeuristic, nil)
+        guard owner != .installed else { return nil }
+        let doubt = installed.doubt
+            ?? (owner == .unsure ? "Something from the same maker may still use it." : nil)
+        if InstalledApps.looksLikeBundleID(identity) {
+            return (.exactBundleID, identity, doubt)
+        }
+        return (.nameHeuristic, nil, doubt)
     }
 }
 

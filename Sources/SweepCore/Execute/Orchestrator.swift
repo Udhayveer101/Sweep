@@ -35,6 +35,10 @@ public actor ScanOrchestrator {
         defer { state = .idle }
 
         let started = Date()
+        // One catalog for every scanner, built here so it never runs on the main actor.
+        var context = context
+        if let catalog = context.catalog { context.installed = catalog(context.home) }
+        let ready = context
         var results: [SweepCategory: CategoryResult] = [:]
         let scanners = self.scanners
         let limit = maxConcurrent
@@ -44,7 +48,7 @@ public actor ScanOrchestrator {
             func addTask(_ scanner: any CleanupScanner) {
                 group.addTask {
                     onEvent(.started(scanner.category))
-                    let result = await scanner.scan(context)
+                    let result = await scanner.scan(ready)
                     onEvent(.finished(result))
                     return result
                 }

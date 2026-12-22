@@ -6,7 +6,9 @@ public struct ScanContext: Sendable {
     public let home: String
     public let safety: SafetyEngine
     public let runningApps: RunningApps
-    public let installed: InstalledApps
+    public var installed: InstalledApps
+    /// Set when the caller gave no list, so the scan builds one itself, off the main actor.
+    let catalog: (@Sendable (String) -> InstalledApps)?
     public let now: Date
     public let limits: FS.WalkLimits
     /// Reads macOS usage metadata. Injected so tests can construct contexts without Spotlight.
@@ -15,7 +17,8 @@ public struct ScanContext: Sendable {
     public init(home: String = NSHomeDirectory(),
                 safety: SafetyEngine? = nil,
                 runningApps: RunningApps = .none,
-                installed: InstalledApps = InstalledApps(bundleIDs: [], names: []),
+                installed: InstalledApps? = nil,
+                catalog: @escaping @Sendable (String) -> InstalledApps = { AppCatalog(home: $0).build() },
                 now: Date = Date(),
                 limits: FS.WalkLimits = .default,
                 metadata: MetadataReader = MetadataReader()) {
@@ -23,7 +26,8 @@ public struct ScanContext: Sendable {
         self.home = h
         self.safety = safety ?? SafetyEngine(home: h)
         self.runningApps = runningApps
-        self.installed = installed
+        self.installed = installed ?? InstalledApps(bundleIDs: [], names: [])
+        self.catalog = installed == nil ? catalog : nil
         self.now = now
         self.limits = limits
         self.metadata = metadata
@@ -41,33 +45,109 @@ public protocol CleanupScanner: Sendable {
 // MARK: - Installed application inventory
 
 /// What is installed right now, used to decide whether a support folder is a leftover.
-public struct InstalledApps: Sendable, Hashable {
+public struct InstalledApps: Sendable {
     public let bundleIDs: Set<String>
-    /// Lowercased app names without the `.app` extension.
+    /// Lowercased app names. A folder that starts like one of these belongs to it.
     public let names: Set<String>
+    /// Lowercased names of helpers and apps elsewhere, matched whole.
+    public let helperNames: Set<String>
+    public let appPaths: [String]
+    /// Asks about apps elsewhere. Nil means nothing can be asked.
+    public let lookup: AppLookup?
+    private let blindSpot: String?
+    private let ids: Set<String>
+    private let vendors: Set<String>
+    private let teams = Teams()
 
-    public init(bundleIDs: Set<String>, names: Set<String>) {
+    public init(bundleIDs: Set<String>, names: Set<String>, helperNames: Set<String> = [],
+                appPaths: [String] = [], lookup: AppLookup? = nil, blindSpot: String? = nil) {
         self.bundleIDs = bundleIDs
         self.names = names
+        self.helperNames = helperNames
+        self.appPaths = appPaths
+        self.lookup = lookup
+        self.blindSpot = blindSpot
+        ids = Set(bundleIDs.map { $0.lowercased() })
+        vendors = Set(ids.compactMap(Self.vendor))
     }
 
-    /// Reads the standard application directories. Unreadable locations are skipped rather
-    /// than treated as "nothing installed". A false empty inventory would make every support
-    /// folder look orphaned, which is the worst possible failure mode for this scanner.
+    /// The whole catalog for this Mac. Reads many files, so not for the main actor.
     public static func scanDisk(home: String = NSHomeDirectory()) -> InstalledApps {
-        var ids = Set<String>()
-        var names = Set<String>()
-        let roots = ["/Applications", "/Applications/Utilities", "/System/Applications",
-                     "/System/Applications/Utilities", home + "/Applications"]
-        for root in roots {
-            guard case .success(let entries) = FS.children(of: root) else { continue }
-            for entry in entries where entry.hasSuffix(".app") {
-                let name = (entry as NSString).lastPathComponent
-                names.insert(String(name.dropLast(4)).lowercased())
-                if let id = bundleID(atAppPath: entry) { ids.insert(id) }
-            }
+        AppCatalog(home: home).build()
+    }
+
+    /// Why an app not being listed here does not show it is gone. Nil when it does.
+    public var doubt: String? {
+        blindSpot ?? (lookup == nil ? "Sweep could not check for apps outside the Applications folders." : nil)
+    }
+
+    public enum Ownership: Sendable, Equatable {
+        case installed
+        /// Might still belong to something installed: shown, never selected.
+        case unsure
+        case absent
+    }
+
+    /// Whose data a folder or identifier is. When in doubt, somebody's.
+    public func owner(of identity: String) -> Ownership {
+        var name = identity
+        if name.lowercased().hasSuffix(".savedstate") { name = String(name.dropLast(11)) }
+        // `group.` and team prefixes mark containers shared by one maker's apps.
+        var team: String?
+        var shared = false
+        while true {
+            let first = name.prefix { $0 != "." }
+            if first.lowercased() == "group" {
+                shared = true
+            } else if first.count == 10, first.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber) }),
+                      name.count > 11 {
+                shared = true
+                team = String(first)
+            } else { break }
+            name = String(name.dropFirst(first.count + 1))
         }
-        return InstalledApps(bundleIDs: ids, names: names)
+        let id = name.lowercased()
+        if ids.contains(id) || names.contains(id) || helperNames.contains(id) { return .installed }
+
+        var sameMaker = false
+        if Self.looksLikeBundleID(id) {
+            if ids.contains(where: { id.hasPrefix($0 + ".") || $0.hasPrefix(id + ".") }) { return .installed }
+            // An app whose Info.plist was never read, but whose name is the last part.
+            if let leaf = id.split(separator: ".").last, names.contains(String(leaf)) { return .installed }
+            if lookup?.locate(id).isEmpty == false { return .installed }
+            sameMaker = Self.vendor(id).map(vendors.contains) ?? false
+            if sameMaker && shared { return .installed }
+        } else {
+            if names.contains(where: { $0.count >= 3 && id.count >= 3 && (id.hasPrefix($0) || $0.hasPrefix(id)) }) {
+                return .installed
+            }
+            // "Mozilla", "Google": folders named after the maker.
+            if vendors.contains(where: { $0.split(separator: ".").last.map(String.init) == id }) { return .installed }
+        }
+        if let team, teams.all(of: appPaths, lookup?.team).contains(team) { return .installed }
+        return sameMaker || shared ? .unsure : .absent
+    }
+
+    /// `com.vendor` from `com.vendor.App`; code hosts need one part more.
+    private static func vendor(_ id: String) -> String? {
+        let parts = id.split(separator: ".")
+        let hosted = parts.count > 1 && (parts[1] == "github" || parts[1] == "gitlab")
+        let take = hosted ? 3 : 2
+        return parts.count > take ? parts.prefix(take).joined(separator: ".") : nil
+    }
+
+    /// Signing teams are read once, and only if a folder asks.
+    private final class Teams: @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: Set<String>?
+        func all(of paths: [String], _ team: (@Sendable (String) -> String?)?) -> Set<String> {
+            lock.lock()
+            defer { lock.unlock() }
+            if let found { return found }
+            let read = Set(paths.compactMap { team?($0) })
+            found = read
+            return read
+        }
     }
 
     static func bundleID(atAppPath path: String) -> String? {
