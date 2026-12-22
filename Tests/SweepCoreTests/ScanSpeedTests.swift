@@ -79,6 +79,65 @@ struct ScanSpeedTests {
         #expect(engine.filesRead == 2)
     }
 
+    private func scan(_ f: Fixture, budget: TimeInterval, roots: [String], clock: Ticks,
+                      processes: [String] = []) async throws -> MalwareReport {
+        try await MalwareScanner(maxConcurrent: 1).scan(context: ProtectionContext(
+            home: f.root, roots: roots, scanSystemDomains: false,
+            signature: { clock.check($0); return fakeSignature(.adHoc, cdhash: ($0 as NSString).lastPathComponent) },
+            processes: { processes.enumerated().map { .init(pid: Int32($0.offset + 1), path: $0.element) } },
+            budget: budget, clock: { clock.now }))
+    }
+
+    @Test("Startup items come first, then running programs, new downloads, /tmp and the rest")
+    func order() async throws {
+        let f = Fixture("speed-order")
+        let tools = f.dir("tools"), downloads = f.dir("Downloads")
+        let startup = f.file("tools/z-startup.sh", bytes: 4), running = f.file("tools/y-running.sh", bytes: 4)
+        f.file("tools/a.sh", bytes: 4)
+        let old = f.file("Downloads/a-old.sh", bytes: 4)
+        f.file("Downloads/b-new.sh", bytes: 4)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: old)
+        let temporary = URL(fileURLWithPath: "/tmp/sweep-order-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try "x".write(to: temporary.appendingPathComponent("t.sh"), atomically: true, encoding: .utf8)
+        try PropertyListSerialization.data(fromPropertyList: ["Label": "a", "ProgramArguments": [startup]],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.dir("Library/LaunchAgents") + "/a.plist"))
+
+        let clock = Ticks()
+        let report = try await scan(f, budget: 1_000, roots: [tools, temporary.path, downloads], clock: clock,
+                                    processes: [running])
+        #expect(clock.checked.map { ($0 as NSString).lastPathComponent }
+                == ["z-startup.sh", "y-running.sh", "b-new.sh", "a-old.sh", "t.sh", "a.sh"])
+        #expect(report.coverage.unchecked == nil)
+        #expect(report.cleanCDHashes?.count == 6)
+    }
+
+    @Test("What the budget cuts off is counted, is not clean and never becomes a baseline")
+    func budget() async throws {
+        let f = Fixture("speed-budget")
+        for name in ["a", "b", "c", "d"] { f.file("tools/\(name).sh", bytes: 4) }
+        // Each check takes ten seconds, so a budget of fifteen is spent after the second.
+        let report = try await scan(f, budget: 15, roots: [f.root + "/tools"], clock: Ticks(step: 10))
+        #expect(report.coverage.unchecked?.map { ($0 as NSString).lastPathComponent } == ["c.sh", "d.sh"])
+        #expect(report.coverage.artifactsExamined == 2)
+        #expect(!report.coverage.wasComplete)
+        #expect(!report.isTrulyClean)
+        #expect(!report.cancelled)
+        #expect(report.cleanCDHashes == nil)
+    }
+
+    @Test("A walk that runs out of time names the folders it did not open")
+    func walkBudget() async throws {
+        let f = Fixture("speed-walk-budget")
+        f.file("tools/a.sh", bytes: 4)
+        let report = try await scan(f, budget: 0, roots: [f.root + "/tools"], clock: Ticks())
+        #expect(report.coverage.unchecked == [f.root + "/tools"])
+        #expect(!report.isTrulyClean)
+        #expect(report.cleanCDHashes == nil)
+    }
+
     @Test("Items are checked side by side, not one at a time")
     func concurrent() async throws {
         let f = Fixture("speed-concurrent")
@@ -97,6 +156,18 @@ struct ScanSpeedTests {
             }))
         #expect(met.all)
     }
+}
+
+/// A clock that only a check moves, and the order the checks happened in.
+private final class Ticks: @unchecked Sendable {
+    private let lock = NSLock()
+    private let step: TimeInterval
+    private var time = Date(timeIntervalSince1970: 0)
+    private var paths: [String] = []
+    init(step: TimeInterval = 0) { self.step = step }
+    var now: Date { lock.withLock { time } }
+    var checked: [String] { lock.withLock { paths } }
+    func check(_ path: String) { lock.withLock { paths.append(path); time += step } }
 }
 
 private final class Paths: @unchecked Sendable {
