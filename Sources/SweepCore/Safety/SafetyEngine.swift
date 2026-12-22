@@ -299,12 +299,17 @@ public struct SafetyEngine: Sendable {
                 return verdict(.review, "Opened recently",
                                "You opened this \(days) day(s) ago even though it is in the Trash.")
             }
-            if ageDays < threshold {
+            // How long it has sat in the Trash, not when it was last edited.
+            guard let trashed = evidence.daysSinceAdded(now: now) else {
+                return verdict(.review, "Unknown trash date",
+                               "macOS does not say when this was moved to the Trash.")
+            }
+            if trashed < threshold {
                 return verdict(.review, "Recently trashed",
-                               "Trashed about \(ageDays) day(s) ago. Recent enough that Sweep leaves the choice to you.")
+                               "Trashed \(trashed) day(s) ago. Recent enough that Sweep leaves the choice to you.")
             }
             return verdict(.safe, "Already discarded",
-                           "You moved this to the Trash over \(threshold) days ago. Emptying it cannot be undone.")
+                           "You moved this to the Trash \(trashed) days ago. Emptying it cannot be undone.")
 
         case .staleInstallers:
             if let days = evidence.daysSinceLastUse(now: now), days < threshold {

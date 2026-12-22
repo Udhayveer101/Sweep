@@ -92,7 +92,7 @@ public actor ScanOrchestrator {
     }
 }
 
-/// Decides what arrives pre-selected. The only rule is: `.safe` and nothing else.
+/// Decides what arrives pre-selected: `.safe`, in a category that may be pre-selected.
 ///
 /// Deliberately free of any urgency or persuasion logic. Findings are reported as found;
 /// the engine never inflates a total or nudges toward a larger selection.
@@ -104,7 +104,7 @@ public struct RecommendationEngine: Sendable {
         categories.map { category in
             var c = category
             c.items = c.items.map { item in
-                item.with(risk: item.risk, rationale: item.rationale, autoSelected: item.risk == .safe)
+                item.with(risk: item.risk, rationale: item.rationale, autoSelected: item.risk == .safe && item.category.mayBePreselected)
             }
             c.items.sort { $0.risk == $1.risk ? $0.bytes > $1.bytes : $0.risk < $1.risk }
             return c

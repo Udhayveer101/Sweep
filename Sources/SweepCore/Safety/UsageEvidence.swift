@@ -74,6 +74,12 @@ public struct UsageEvidence: Sendable, Codable, Hashable {
         return Int(now.timeIntervalSince(lastUsed) / 86_400)
     }
 
+    /// Days since the item arrived in its folder, which for a Trash item is when it was trashed.
+    public func daysSinceAdded(now: Date = Date()) -> Int? {
+        guard let added else { return nil }
+        return Int(now.timeIntervalSince(added) / 86_400)
+    }
+
     public func daysSinceModified(now: Date = Date()) -> Int {
         Int(now.timeIntervalSince(modified) / 86_400)
     }
@@ -168,6 +174,16 @@ extension SweepCategory {
         case .userCaches, .userLogs, .developerJunk, .appLeftovers: .appManagedWrites
         case .trash, .staleInstallers: .userOpenable
         case .largeOldFiles, .screenRecordings: .userAuthored
+        }
+    }
+
+    /// False for categories whose items never arrive ticked, whatever their risk. Exhaustive on
+    /// purpose: a new category has to choose.
+    public var mayBePreselected: Bool {
+        switch self {
+        case .trash: false
+        case .userCaches, .userLogs, .developerJunk, .staleInstallers, .appLeftovers,
+             .largeOldFiles, .screenRecordings: true
         }
     }
 

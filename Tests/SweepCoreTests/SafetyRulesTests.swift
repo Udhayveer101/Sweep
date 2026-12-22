@@ -72,3 +72,43 @@ struct CloudSyncTests {
         #expect(SafetyEngine(home: f.root, cloudState: syncing(path)).eligibility(of: path) == nil)
     }
 }
+
+@Suite("Safety rules: Trash")
+struct TrashRuleTests {
+    let now = Date()
+
+    func verdict(_ evidence: UsageEvidence) -> SafetyEngine.Verdict {
+        let f = Fixture()
+        return f.engine.classify(path: f.root + "/.Trash/x", category: .trash, evidence: evidence,
+                                 bytes: 5_000_000, attribution: nil, now: now)
+    }
+
+    @Test("Age in the Trash comes from the date added, not the edit date")
+    func dateAdded() {
+        let justTrashed = verdict(UsageEvidence(modified: now.addingTimeInterval(-730 * days), added: now))
+        #expect(justTrashed.risk == .review)
+        #expect(!justTrashed.rationale.contains { $0.detail.contains("over 30") })
+        let longAgo = verdict(UsageEvidence(modified: now, added: now.addingTimeInterval(-90 * days)))
+        #expect(longAgo.risk == .safe)
+        #expect(verdict(UsageEvidence(modified: now.addingTimeInterval(-730 * days))).risk == .review)
+    }
+
+    @Test("A two-year-old file trashed just now is read as trashed just now")
+    func realReader() async throws {
+        let f = Fixture()
+        f.file(".Trash/old.bin", age: 730 * days)
+        f.file(".Trash/folder/inner.bin")
+        f.ageTree(".Trash/folder", age: 730 * days)
+        let result = await TrashScanner().scan(f.context())
+        #expect(result.items.count == 2)
+        #expect(result.items.allSatisfy { $0.risk == .review })
+    }
+
+    @Test("Trash items never arrive ticked, even when safe")
+    func neverTicked() {
+        let item = Item(category: .trash, path: "/u/.Trash/x", displayName: "x", bytes: 5_000_000,
+                        modified: now, risk: .safe, rationale: [])
+        let out = RecommendationEngine().apply(to: [CategoryResult(category: .trash, items: [item])])
+        #expect(out[0].items.map(\.autoSelected) == [false])
+    }
+}
