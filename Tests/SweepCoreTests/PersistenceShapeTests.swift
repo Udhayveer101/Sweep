@@ -292,7 +292,7 @@ struct SystemCheckTests {
         let result = checks.run()
         #expect(result.notes.count == 6)
         #expect(!result.notes.contains { $0.detail.contains("SECRET") || $0.detail.contains("c2Vj") })
-        #expect(result.unchecked == ["Configuration profiles for the whole Mac (needs an administrator)"])
+        #expect(result.unchecked.isEmpty)
     }
 
     @Test("An empty file is not a program, whatever its mode says")
