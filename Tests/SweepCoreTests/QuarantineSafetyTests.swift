@@ -194,4 +194,44 @@ struct QuarantineSafetyTests {
         #expect(flagged.cdhash != nil || flagged.contentDigest != nil)
         #expect(await store(f).quarantine(flagged).status == .quarantined)
     }
+
+    @Test("Only the journalled copy, unchanged, is skipped by a scan")
+    func ownQuarantineSkipped() async throws {
+        let f = Fixture("q-skip")
+        let payload = f.file("x/Bad.plugin/Contents/run.sh", bytes: 64)
+        let hash = try #require(SHA256Digest.hex(ofFileAt: payload))
+        let store = store(f)
+        #expect(await store.quarantine(finding(f.root + "/x/Bad.plugin")).status == .quarantined)
+        let held = await store.heldDigests()
+        #expect(held.count == 1)
+
+        func found() async throws -> [String] {
+            let context = ProtectionContext(home: f.root, roots: [f.root + "/q"],
+                                            definitions: DefinitionsStore(malwareHashes: [hash]),
+                                            scanSystemDomains: false, quarantined: held)
+            return try await MalwareScanner().scan(context: context).findings.map(\.path)
+        }
+        #expect(try await found().isEmpty)
+
+        // Something else dropped into the same folder is still looked at.
+        let dropped = f.file("q/dropped.sh", bytes: 64)
+        #expect(try await found() == [dropped])
+
+        // And so is a held copy once anything is added to it.
+        let copy = try #require(held.keys.first)
+        FileManager.default.createFile(atPath: copy + "/Contents/extra.sh", contents: Data("x".utf8))
+        #expect(try await found().contains(copy + "/Contents/run.sh"))
+    }
+
+    @Test("Only a withdrawn hash or rule is offered back")
+    func recheckNeedsWithdrawableHit() async {
+        let f = Fixture("q-recheck")
+        let victim = f.file("payload.sh", bytes: 8)
+        let store = store(f)
+        let weak = Finding(path: victim, displayName: "payload.sh", bytes: 8, threat: .suspicious,
+                           confidence: .medium, signals: [Signal(kind: .persists, detail: "", source: "")],
+                           sha256: SHA256Digest.hex(ofFileAt: victim))
+        _ = await store.quarantine(weak)
+        #expect(await store.recheck(with: DefinitionsStore(), engine: nil).isEmpty)
+    }
 }
