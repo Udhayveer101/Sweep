@@ -1231,6 +1231,30 @@ struct SettingsView: View {
                     }
                     Button("Add…") { model.addProtectedPath() }
                 }
+                if let rules = model.settings.trustRules, !rules.isEmpty {
+                    Section("Trusted") {
+                        Text("Sweep does not list these. Removing one takes effect at the next check.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(rules) { rule in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rule.name)
+                                    Text(TrustControls.scope(of: rule))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.trustRules?.removeAll { $0.id == rule.id }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Stop trusting \(rule.name), \(TrustControls.scope(of: rule))")
+                            }
+                        }
+                    }
+                }
                 FeedKeySection()
                 Section("Updates") {
                     LabeledContent("Version \(Bundle.main.shortVersion)") {

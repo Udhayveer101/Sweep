@@ -515,6 +515,8 @@ struct FindingRow: View {
     @Environment(AppModel.self) private var model
     let finding: Finding
     @Binding var expanded: UUID?
+    @State private var offer: TrustRule.Offer?
+    @State private var question: TrustControls.Question?
 
     private var isExpanded: Bool { expanded == finding.id }
 
@@ -562,6 +564,18 @@ struct FindingRow: View {
                 Button("Reveal in Finder") { model.protection.reveal(finding.path) }
                     .buttonStyle(.link)
                     .font(.callout)
+                if TrustControls.offers(for: finding, needsReview: model.settingsNeedReview) {
+                    if let rule = offer?.item {
+                        Button("Trust This Item…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                    if let rule = offer?.developer {
+                        Button("Trust This Developer…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                }
                 if let pid = finding.runningPID {
                     Text("Running now (pid \(pid))")
                         .font(.callout)
@@ -602,6 +616,20 @@ struct FindingRow: View {
             }
         }
         .padding(.vertical, 4)
+        // Reads the signature and contents, so off the main actor.
+        .task(id: finding.id) {
+            guard finding.threat.isThreat else { return }
+            let finding = finding
+            offer = await Task.detached { TrustRule.offer(for: finding) }.value
+        }
+        .confirmationDialog(question?.title ?? "",
+                            isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            presenting: question) { question in
+            Button("Trust") { model.trust(question.rule, hiding: finding) }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text(question.message)
+        }
     }
 }
 

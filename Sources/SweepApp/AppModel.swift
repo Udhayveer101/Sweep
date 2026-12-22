@@ -74,6 +74,10 @@ final class AppModel {
         settings = loaded.settings
         settingsNeedReview = loaded.needsReview
         settingsProblem = loaded.problem
+        protection.trustRules = { [weak self] in
+            guard let self else { return [] }
+            return TrustControls.active(settings.trustRules, needsReview: settingsNeedReview)
+        }
         protection.onQuarantined = { [weak self] paths in
             guard let self, let removed = report?.remove(under: paths) else { return }
             for item in removed { selection.set(item, to: false) }
@@ -452,12 +456,24 @@ final class AppModel {
         saveSettings()
     }
 
-    func saveSettings() {
+    @discardableResult
+    func saveSettings() -> Bool {
         // While the list is unconfirmed the unreadable file stays as it is; confirming saves.
-        guard !settingsNeedReview else { return }
-        if !settings.save(to: Settings.defaultURL) {
-            problem = .settingsNotSaved
+        guard !settingsNeedReview else { return false }
+        if settings.save(to: Settings.defaultURL) { return true }
+        problem = .settingsNotSaved
+        return false
+    }
+
+    /// The row stays listed unless the rule was saved.
+    func trust(_ rule: TrustRule, hiding finding: Finding) {
+        let before = settings.trustRules
+        settings.trustRules = TrustControls.adding(rule, to: before)
+        guard saveSettings() else {
+            settings.trustRules = before
+            return
         }
+        protection.dismiss(finding)
     }
 
     /// The user has reviewed the protected list after the settings file could not be read.

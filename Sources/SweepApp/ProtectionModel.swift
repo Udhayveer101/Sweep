@@ -64,6 +64,9 @@ final class ProtectionModel {
     var isScanning: Bool { run.isRunning }
     var isWorking: Bool { isScanning || updating || moving }
 
+    /// The user's trust rules as a check may use them.
+    var trustRules: () -> [TrustRule] = { [] }
+
     private let scanner = MalwareScanner()
     private let quarantineStore = QuarantineStore()
     private let baselineStore = BaselineStore()
@@ -147,6 +150,7 @@ final class ProtectionModel {
     private func perform(_ id: Int) async {
         guard !Task.isCancelled else { return }
         let held = await quarantineStore.heldDigests()
+        let rules = trustRules()
         // Off the main actor: the results screen is live while this runs.
         let prepared = await Task.detached(priority: Task.currentPriority) { [baselineStore] in
             let store = DefinitionsStore.load()
@@ -154,7 +158,7 @@ final class ProtectionModel {
             // Read fresh for each scan: XProtect updates in the background.
             let blocked = XProtectStatus.read()
             return Prepared(
-                context: ProtectionContext(definitions: store, baseline: baselineStore.load(),
+                context: ProtectionContext(definitions: store, baseline: baselineStore.load().adding(rules),
                                            yara: engine.isLoaded ? engine : nil,
                                            appleBlockedExtensions: blocked.blockedExtensions,
                                            quarantined: held),
@@ -202,6 +206,15 @@ final class ProtectionModel {
 
     func toggle(_ finding: Finding) {
         if selection.contains(finding.id) { selection.remove(finding.id) } else { selection.insert(finding.id) }
+    }
+
+    /// Takes a row the user now trusts out of the list.
+    func dismiss(_ finding: Finding) {
+        report?.findings.removeAll { $0.id == finding.id }
+        selection.remove(finding.id)
+        guard !findings.contains(where: { $0.path == finding.path }) else { return }
+        flaggedPaths.remove(finding.path)
+        threatPaths.remove(finding.path)
     }
 
     // MARK: - Remediation
