@@ -40,6 +40,15 @@ extension ScanReport {
     }
 }
 
+extension ScanReport {
+    /// Folders Sweep could not look into, whatever it found elsewhere.
+    public var uncheckedRoots: [String] { categories.flatMap(\.unreadableRoots) }
+
+    /// True only when an empty result means there is nothing: every folder was read and every
+    /// scanner finished.
+    public var checkedEverything: Bool { uncheckedRoots.isEmpty && !partial && !limitedByPermissions }
+}
+
 extension Array where Element == CleanupReport {
     /// Every cleanup added together.
     public var sizePhrase: String {

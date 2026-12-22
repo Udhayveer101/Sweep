@@ -36,6 +36,20 @@ struct ScreensTests {
         #expect(accepted && run.state == .finished)
     }
 
+    @Test("A blocked folder or a cut-short scan never reads as nothing found")
+    func unchecked() {
+        var category = CategoryResult(category: .largeOldFiles)
+        func report(cancelled: Bool = false) -> ScanReport {
+            ScanReport(categories: [category], started: Date(), finished: Date(),
+                       cancelled: cancelled, limitedByPermissions: false)
+        }
+        #expect(report().checkedEverything)
+        #expect(!report(cancelled: true).checkedEverything)
+        category.unreadableRoots = ["/x/Movies"]
+        #expect(!report().checkedEverything)
+        #expect(report().uncheckedRoots == ["/x/Movies"])
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

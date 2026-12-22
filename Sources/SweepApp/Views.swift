@@ -372,15 +372,29 @@ struct EmptyResultsView: View {
     var body: some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "checkmark.circle")
+            Image(systemName: report.checkedEverything ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.green)
-            Text("Nothing worth cleaning").font(.title2)
-            Text("Sweep looked in every location it covers and found nothing it would recommend removing. That is a good result, not an error.")
+                .foregroundStyle(report.checkedEverything ? .green : .orange)
+            Text(report.checkedEverything ? "Nothing worth cleaning" : "Not everything could be checked").font(.title2)
+            Text(report.checkedEverything
+                 ? "Sweep looked in every location it covers and found nothing it would recommend removing. That is a good result, not an error."
+                 : "Sweep found nothing to remove in what it could read. It does not know what is in the rest.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
+            ForEach(report.uncheckedRoots, id: \.self) { root in
+                Text("Could not check \(root)")
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 460)
+            }
+            ForEach(report.categories.filter { $0.failure != nil }) { result in
+                Text("\(result.category.title) could not be scanned. Scan again.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             if report.limitedByPermissions {
                 Text("Some locations were hidden from Sweep by macOS. Granting Full Disk Access would let it look in those too.")
                     .font(.callout)
@@ -491,7 +505,7 @@ struct CategoryRow: View {
         if result.wasBlocked && result.items.isEmpty { return "Blocked by macOS" }
         if result.items.isEmpty { return "Nothing found" }
         let selected = result.items.filter { model.selection.contains($0.id) }.count
-        return "\(selected) of \(result.items.count) selected"
+        return "\(selected) of \(result.items.count) selected" + (result.wasBlocked ? ", some not checked" : "")
     }
 }
 
@@ -513,6 +527,13 @@ struct ItemList: View {
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
+                if let result, result.wasBlocked, !result.items.isEmpty {
+                    Label("Could not check \(result.unreadableRoots.joined(separator: ", ")). This list is not complete.",
+                          systemImage: "lock")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let skipped = result?.skipped, !skipped.isEmpty {
                     SkipSummary(skipped: skipped)
                 }
@@ -524,6 +545,9 @@ struct ItemList: View {
             if model.items(in: category).isEmpty {
                 if result?.wasBlocked == true {
                     BlockedRootNotice(roots: result?.unreadableRoots ?? [])
+                } else if result?.failure != nil {
+                    ContentUnavailableView("Could not check this", systemImage: "exclamationmark.triangle",
+                                           description: Text("The scan of this category did not finish. Scan again."))
                 } else {
                     ContentUnavailableView("Nothing found here", systemImage: "tray",
                                            description: Text("Sweep checked this category and found nothing."))
@@ -738,6 +762,7 @@ struct ResultsFooter: View {
     private var extra: String {
         guard let report = model.report else { return "" }
         if report.limitedByPermissions { return ". Some locations were hidden by macOS." }
+        if !report.uncheckedRoots.isEmpty { return ". Some folders could not be checked." }
         if report.partial { return ". The scan finished only partly." }
         return ""
     }
