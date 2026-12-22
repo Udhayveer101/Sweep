@@ -26,9 +26,26 @@ public struct OutsideRoots: Sendable {
 
 extension Item {
     /// For what the plan offers but never ticks.
+    func shownOnly(_ how: String) -> Item {
+        Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes, modified: modified,
+             fileCount: fileCount, risk: .unknown, confidence: confidence, evidence: evidence,
+             rationale: [Rationale(rule: "Shown only", detail: how)] + rationale,
+             owningBundleID: owningBundleID, attribution: attribution, measured: measured, displayOnly: true)
+    }
+
     func forReview(_ why: String) -> Item {
         with(risk: max(risk, .review), rationale: [Rationale(rule: "Your call", detail: why)] + rationale,
              autoSelected: false)
+    }
+}
+
+extension CategoryResult {
+    mutating func add(_ other: CategoryResult) {
+        items += other.items
+        skipped += other.skipped
+        unreadableRoots += other.unreadableRoots
+        hiddenCount += other.hiddenCount
+        hiddenBytes += other.hiddenBytes
     }
 }
 
@@ -36,11 +53,17 @@ extension ScanContext {
     func offerForReview(_ path: String, category: SweepCategory, name: String, why: String,
                         owner: String? = nil, attribution: Attribution = .pathConvention,
                         into result: inout CategoryResult) {
+        var capped = limits
+        capped.maxSeconds = 3
         guard FS.exists(path),
-              let item = makeItem(path: path, category: category, displayName: name,
-                                  attribution: attribution, owningBundleID: owner, into: &result)
+              let item = makeItem(path: path, category: category, displayName: name, attribution: attribution,
+                                  owningBundleID: owner, limits: capped, into: &result)
         else { return }
-        result.items.append(item.forReview(why))
+        // The executor refuses a tree that was only partly measured, so do not offer it.
+        let partial = item.measured?.incomplete == .timedOut || item.measured?.incomplete == .tooManyFiles
+        result.items.append(partial
+            ? item.shownOnly("Too big to measure in full, so the size is a minimum. Clear it with the tool that made it. \(why)")
+            : item.forReview(why))
     }
 
     /// True when the app, or one an extension belongs to, is open.
@@ -154,6 +177,14 @@ extension DeveloperJunkScanner {
                 ctx.offerForReview(root, category: category, name: loc.label, why: loc.why, into: &result)
             }
         }
+    }
+
+    func reviewOnly(_ ctx: ScanContext) async -> CategoryResult {
+        var result = CategoryResult(category: category)
+        reviewCaches(ctx, into: &result)
+        unavailableSimulators(ctx, into: &result)
+        largeStores(ctx, into: &result)
+        return result
     }
 
     /// Simulator devices whose system version is no longer installed. Read from plists:

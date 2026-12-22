@@ -12,6 +12,7 @@ extension ScanContext {
                   attribution: Attribution? = nil,
                   owningBundleID: String? = nil,
                   doubt: String? = nil,
+                  limits walkLimits: FS.WalkLimits? = nil,
                   into result: inout CategoryResult) -> Item? {
         guard let meta = FS.meta(path) else {
             result.skipped.append(SkipRecord(path: path, reason: .vanished))
@@ -27,7 +28,7 @@ extension ScanContext {
             hide(path, into: &result)
             return nil
         }
-        let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: category))
+        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: safety.contentsWatch(for: category))
         result.skipped.append(contentsOf: agg.skipped)
         guard agg.bytes > 0 else { return nil }
 
@@ -214,6 +215,8 @@ public struct DeveloperJunkScanner: CleanupScanner {
     ]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
+        // Side by side with the list below: both are long walks over different folders.
+        async let more = reviewOnly(ctx)
         var result = CategoryResult(category: category)
         for loc in Self.locations {
             if Task.isCancelled { return result }
@@ -237,9 +240,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
-        reviewCaches(ctx, into: &result)
-        unavailableSimulators(ctx, into: &result)
-        largeStores(ctx, into: &result)
+        result.add(await more)
         return result
     }
 }

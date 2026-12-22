@@ -270,4 +270,16 @@ struct LocationsTests {
         #expect(items.allSatisfy { $0.category == .largeOldFiles && $0.risk == .review && !$0.autoSelected })
         #expect(items.first?.rationale.contains { $0.rule == "Media library" } == true)
     }
+
+    @Test("A cache too big to measure is only shown, since it could not be cleaned")
+    func tooBig() async {
+        let f = Fixture()
+        f.file(".cache/uv/a")
+        f.file(".cache/uv/b")
+        let ctx = ScanContext(home: f.root, installed: InstalledApps(bundleIDs: [], names: []),
+                              limits: FS.WalkLimits(maxEntries: 1), metadata: Fixture.indexed)
+        let items = await later(DeveloperJunkScanner(), ctx)
+        #expect(items.map(\.displayOnly) == [true])
+        #expect(items.map(\.isSelectable) == [false])
+    }
 }
