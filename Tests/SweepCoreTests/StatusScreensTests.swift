@@ -176,3 +176,23 @@ struct AfterAHitTests {
         }
     }
 }
+
+@Suite("Cloud-only previews")
+struct CloudOnlyPreviewTests {
+    @Test("A file whose contents are only in the cloud is never opened for a preview")
+    func refused() {
+        let fixture = Fixture()
+        let photo = fixture.file("Pictures/a.jpg", bytes: 10)
+        let local = PreviewPolicy(home: fixture.root, excluded: [], sweepData: fixture.root + "/data")
+        // The same file, with only the dataless flag added.
+        let cloud = PreviewPolicy(home: fixture.root, excluded: [], sweepData: fixture.root + "/data") { path in
+            FS.meta(path).map {
+                FS.Meta(isDirectory: $0.isDirectory, isSymlink: $0.isSymlink, bytes: $0.bytes, modified: $0.modified,
+                        deviceID: $0.deviceID, inode: $0.inode, owner: $0.owner, linkCount: $0.linkCount,
+                        flags: $0.flags | 0x4000_0000)
+            }
+        }
+        #expect(local.allows(photo))
+        #expect(!cloud.allows(photo))
+    }
+}
