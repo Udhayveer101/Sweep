@@ -38,6 +38,13 @@ final class AppModel {
     var showingCoverage = false
     var undoSecondsRemaining: Int = 0
     var undoResult: Restorer.Result?
+    /// A Put Back is running.
+    private(set) var isUndoing = false
+    /// What a cleanup that never finished had done, found at launch.
+    var recovered: [ItemOutcome] = []
+    var recoveredResult: Restorer.Result?
+    private var recoveryStarted = false
+    private var recoveryFinished = false
 
     /// Protection runs as a scope of the same scan, not a separate app.
     let protection = ProtectionModel()
@@ -67,11 +74,14 @@ final class AppModel {
     /// False while quitting to install an update would cut work off or take away Put Back.
     var safeToQuit: Bool {
         !isBusy && !protection.isWorking
-            && !canUndo
+            && !canUndo && recoveryFinished && !isUndoing
+            && (recoveredResult != nil || recoveredRestorable.isEmpty)
     }
 
     /// Put Back is on offer right now.
     var canUndo: Bool { phase == .done && undoResult == nil && cleanupReport?.recoverable == true }
+
+    var recoveredRestorable: [ItemOutcome] { recovered.filter(Restorer().canRestore) }
 
     func items(in category: SweepCategory) -> [Item] {
         report?.categories.first { $0.category == category }?.items ?? []
@@ -85,6 +95,12 @@ final class AppModel {
 
     func load() async {
         updates.start()
+        // Once, and before any cleanup: `runCleanup` waits for it.
+        if !recoveryStarted {
+            recoveryStarted = true
+            recovered = await historyStore.recoverInterrupted().flatMap(\.outcomes)
+            recoveryFinished = true
+        }
         fullDiskAccess = FullDiskAccess.status()
         await protection.load()
         refreshStorage()
@@ -252,7 +268,7 @@ final class AppModel {
     // MARK: - Cleanup
 
     func runCleanup() {
-        guard !isBusy, !settingsNeedReview, !selectedItems.isEmpty else { return }
+        guard !isBusy, recoveryFinished, !settingsNeedReview, !selectedItems.isEmpty else { return }
         phase = .cleaning
         let items = selectedItems
         let executor = CleanupExecutor(
@@ -322,6 +338,23 @@ final class AppModel {
     func dismissUndo() {
         undoTask?.cancel()
         undoSecondsRemaining = 0
+    }
+
+    func putBackRecovered() {
+        guard !isUndoing, recoveredResult == nil else { return }
+        isUndoing = true
+        let outcomes = recoveredRestorable
+        Task {
+            recoveredResult = await Restorer().restore(outcomes)
+            isUndoing = false
+            refreshStorage()
+        }
+    }
+
+    func dismissRecovered() {
+        guard !isUndoing else { return }
+        recovered = []
+        recoveredResult = nil
     }
 
     /// Searches the locally-stored cleanup history. Kept in-memory: the history is already

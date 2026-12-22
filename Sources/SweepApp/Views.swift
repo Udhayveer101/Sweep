@@ -48,6 +48,10 @@ struct HomeView: View {
                     }
                     .reveal(1)
 
+                    if !model.recovered.isEmpty {
+                        RecoveryBanner()
+                    }
+
                     if model.fullDiskAccess == .denied {
                         PermissionBanner().reveal(2)
                     }
@@ -71,6 +75,62 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shown after a cleanup was cut short, so what it had already moved is not lost track of.
+struct RecoveryBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Sweep was closed during a cleanup", systemImage: "exclamationmark.arrow.circlepath")
+                .font(.headline)
+            if let result = model.recoveredResult {
+                Text("Put \(result.restored.count) item(s) back.")
+                ForEach(result.failed, id: \.path) { failure in
+                    note("\((failure.path as NSString).lastPathComponent): \(failure.reason)")
+                }
+                Button("OK") { model.dismissRecovered() }
+            } else {
+                let restorable = model.recoveredRestorable
+                let deleted = model.recovered.filter { $0.status == .deleted }.count
+                let unsure = model.recovered.filter { $0.status == .failed }
+                if !restorable.isEmpty {
+                    Text("\(restorable.count) item(s) had already been moved to the Trash. You can put them back.")
+                    note(restorable.map(\.displayName).formatted(.list(type: .and)))
+                        .lineLimit(3)
+                } else if unsure.isEmpty && deleted == 0 {
+                    Text("It had already moved some items. They are no longer waiting in the Trash.")
+                }
+                if deleted > 0 {
+                    Text("\(deleted) item(s) that were in the Trash had already been deleted for good.")
+                }
+                ForEach(unsure) { outcome in
+                    note("\(outcome.displayName): \(outcome.reason ?? "Look for it in the Trash.")")
+                }
+                HStack {
+                    if model.isUndoing {
+                        ProgressView().controlSize(.small)
+                        Text("Putting things back…")
+                    } else {
+                        if !restorable.isEmpty {
+                            Button("Put Back") { model.putBackRecovered() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        Button(restorable.isEmpty ? "OK" : "Leave in Trash") { model.dismissRecovered() }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
     }
 }
 
