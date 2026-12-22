@@ -103,7 +103,9 @@ struct ConfidenceTests {
     func unopenedInstallerIsSafe() {
         let f = Fixture()
         let e = UsageEvidence(modified: now.addingTimeInterval(-200 * days))
-        let v = f.engine.classify(path: f.root + "/Downloads/App.dmg", category: .staleInstallers,
+        let path = f.file("Downloads/App.dmg", bytes: 1_000)
+        f.markDownloaded(path)
+        let v = f.engine.classify(path: path, category: .staleInstallers,
                                   evidence: e, bytes: 500_000_000, attribution: nil, now: now)
         #expect(v.risk == .safe)
         #expect(v.confidence == .medium)
