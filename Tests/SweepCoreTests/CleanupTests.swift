@@ -420,3 +420,32 @@ struct NumbersTests {
         #expect(old.freedBytes == 0 && old.movedToTrashBytes == 500)
     }
 }
+
+@Suite("What may be deleted for good")
+struct PermanentDeleteTests {
+
+    @Test("An iCloud trash is never deleted from, whatever the item is labelled",
+          arguments: ["Library/Mobile Documents/.Trash/a.bin",
+                      "Library/Mobile Documents/com~apple~CloudDocs/.Trash/a.bin"])
+    func cloudTrash(path: String) {
+        let f = Fixture()
+        let file = f.file(path, bytes: 4096)
+        for category in SweepCategory.allCases {
+            let report = f.executor().run(items: [scanned(file, category: category)])
+            #expect(report.outcomes.first?.status == .skipped, "\(category)")
+        }
+        #expect(FS.exists(file))
+    }
+
+    @Test("A synced item in the Trash is left for Finder, neither deleted nor moved")
+    func syncedInTrash() {
+        let f = Fixture()
+        let file = f.file(".Trash/shared.bin", bytes: 4096)
+        var executor = f.executor()
+        executor.isSynced = { _ in true }
+        let report = executor.run(items: [scanned(file, category: .trash)])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(report.outcomes.first?.reason?.contains("every device") == true)
+        #expect(FS.exists(file))
+    }
+}

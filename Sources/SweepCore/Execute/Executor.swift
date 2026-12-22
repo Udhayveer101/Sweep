@@ -12,6 +12,10 @@ public struct CleanupExecutor: Sendable {
     var processes: @Sendable () -> ProcessSnapshot = { ProcessSnapshot(processes: []) }
     /// Test hook: runs after every check has passed, just before the last look at the item.
     var beforeMove: @Sendable (String) throws -> Void = { _ in }
+    /// Whether deleting a path would delete it from the user's other devices too.
+    var isSynced: @Sendable (String) -> Bool = {
+        (try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
+    }
 
     public init(safety: SafetyEngine, journal: CleanupJournal) {
         self.init(safety: safety, disposal: .system, journal: journal)
@@ -139,6 +143,11 @@ public struct CleanupExecutor: Sendable {
                 continue
             }
             var check = revalidate(item, runningApps: runningApps)
+            // Deleting a synced file for good deletes it everywhere. A cloud-only file inside
+            // means something here is synced, even when the folder itself does not say so.
+            if case .ready(let walk) = check, isPermanent(item), walk.cloudOnlyCount > 0 || isSynced(item.path) {
+                check = .blocked("It is synced with iCloud or another service, so deleting it would delete it on every device. Empty it in Finder if that is what you want.")
+            }
             if case .ready = check {
                 // Refreshed as the run goes on: something may have opened a file since it began.
                 if snapshot.map({ -$0.taken.timeIntervalSinceNow > 1 }) ?? true {
