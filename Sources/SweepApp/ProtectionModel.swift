@@ -237,6 +237,8 @@ final class ProtectionModel {
     }
 
     private func finishRestore(_ outcome: QuarantineOutcome, of entry: QuarantineEntry) {
+        // A refusal has to be read, not dropped.
+        outcomes = [outcome]
         if outcome.status == .restored { restorable.removeAll { $0.id == entry.id } }
     }
 

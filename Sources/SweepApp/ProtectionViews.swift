@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SweepCore
 
@@ -339,6 +340,13 @@ struct ProtectionDetailView: View {
             Divider()
 
             List {
+                if !model.protection.outcomes.isEmpty {
+                    Section("Results") {
+                        ForEach(model.protection.outcomes) { outcome in
+                            OutcomeRow(outcome: outcome)
+                        }
+                    }
+                }
                 if let report = model.protection.report {
                     let verdict = model.protection.verdict(for: report)
                     if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
@@ -398,13 +406,6 @@ struct ProtectionDetailView: View {
                     Section("Moved to Trash") {
                         ForEach(model.protection.removed) { entry in
                             QuarantineRow(entry: entry)
-                        }
-                    }
-                }
-                if !model.protection.outcomes.isEmpty {
-                    Section("Results") {
-                        ForEach(model.protection.outcomes) { outcome in
-                            OutcomeRow(outcome: outcome)
                         }
                     }
                 }
@@ -567,7 +568,7 @@ struct ThreatBadge: View {
 struct QuarantineRow: View {
     @Environment(AppModel.self) private var model
     let entry: QuarantineEntry
-    @State private var confirmingPutBack = false
+    @State private var pending: PutBackStep?
     @State private var confirmingTrash = false
 
     var body: some View {
@@ -585,12 +586,11 @@ struct QuarantineRow: View {
             }
             Spacer()
             Button("Put Back") {
-                // Something that no longer matches anything can go straight back, unless it
-                // starts by itself.
-                if !startsItself, model.protection.restorable.contains(where: { $0.id == entry.id }) {
+                let step = putBackStep
+                if step == .now {
                     Task { await model.protection.restore(entry) }
                 } else {
-                    confirmingPutBack = true
+                    pending = step
                 }
             }
             if entry.removed == nil {
@@ -599,13 +599,22 @@ struct QuarantineRow: View {
             }
         }
         .padding(.vertical, 2)
-        .confirmationDialog("Put back \(entry.displayName)?", isPresented: $confirmingPutBack) {
-            Button("Put Back", role: .destructive) { Task { await model.protection.restore(entry) } }
+        .confirmationDialog("Put back \(entry.displayName)?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { step in
+            switch step {
+            case .ask(_, let confirmed):
+                Button("Put Back", role: .destructive) {
+                    Task { await model.protection.restore(entry, confirmed: confirmed) }
+                }
+            case .chooseFolder:
+                Button("Choose Folder…") { chooseFolder() }
+            case .now:
+                EmptyView()
+            }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(startsItself
-                 ? "Sweep flagged this. Putting it back lets it start automatically again."
-                 : "Sweep flagged this. Putting it back lets it run again.")
+        } message: { step in
+            Text(step.message)
         }
         .confirmationDialog("Move \(entry.displayName) to the Trash?", isPresented: $confirmingTrash) {
             Button("Move to Trash", role: .destructive) { Task { await model.protection.moveToTrash(entry) } }
@@ -615,7 +624,23 @@ struct QuarantineRow: View {
         }
     }
 
-    private var startsItself: Bool { entry.launchLabel != nil || entry.linked != nil }
+    private var putBackStep: PutBackStep {
+        let held = model.protection.quarantined + model.protection.removed
+        return PutBackStep.decide(entry, partner: held.first { $0.id == entry.linked },
+                                  trust: model.protection.entryTrust,
+                                  stoppedMatching: model.protection.restorable.contains { $0.id == entry.id })
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose a folder to put \(entry.displayName) in."
+        panel.prompt = "Put It Here"
+        guard panel.runModal() == .OK, let folder = panel.url?.path else { return }
+        Task { await model.protection.restore(entry, into: folder) }
+    }
 
     private var history: String {
         var text = "Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
@@ -636,6 +661,11 @@ struct OutcomeRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(outcome.displayName).font(.callout)
+                // Put back somewhere else than it came from, so say where.
+                if outcome.status == .restored {
+                    Text(outcome.path).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
                 if let reason = outcome.reason {
                     Text(reason).font(.callout).foregroundStyle(.secondary)
                 }
