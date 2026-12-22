@@ -60,6 +60,18 @@ final class Fixture {
 
     var engine: SafetyEngine { SafetyEngine(home: root) }
 
+    /// An executor whose Trash is a folder in this fixture, so nothing reaches the real one.
+    func executor(_ safety: SafetyEngine? = nil) -> CleanupExecutor {
+        let trash = dir(".Trash")
+        return CleanupExecutor(safety: safety ?? engine, disposal: .init(
+            trash: { path in
+                let target = trash + "/" + UUID().uuidString + "-" + (path as NSString).lastPathComponent
+                try FileManager.default.moveItem(atPath: path, toPath: target)
+                return target
+            },
+            remove: { try FileManager.default.removeItem(atPath: $0) }))
+    }
+
     func context(now: Date = Date(),
                  installed: InstalledApps = InstalledApps(bundleIDs: ["com.example.keep"], names: ["keep"]),
                  running: RunningApps = .none,

@@ -32,6 +32,21 @@ public struct SafetyPolicy: Sendable, Hashable, Codable {
     public var userProtectedPaths: Set<String> = []
 
     public init() {}
+
+    /// Lenient for the same reason as `Settings`: a file written by an older version lacks newer
+    /// keys, and a throw here would take the user's protected list down with it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = SafetyPolicy()
+        cacheAgeDays = try c.decodeIfPresent(Int.self, forKey: .cacheAgeDays) ?? d.cacheAgeDays
+        logAgeDays = try c.decodeIfPresent(Int.self, forKey: .logAgeDays) ?? d.logAgeDays
+        developerJunkAgeDays = try c.decodeIfPresent(Int.self, forKey: .developerJunkAgeDays) ?? d.developerJunkAgeDays
+        installerAgeDays = try c.decodeIfPresent(Int.self, forKey: .installerAgeDays) ?? d.installerAgeDays
+        leftoverAgeDays = try c.decodeIfPresent(Int.self, forKey: .leftoverAgeDays) ?? d.leftoverAgeDays
+        trashAgeDays = try c.decodeIfPresent(Int.self, forKey: .trashAgeDays) ?? d.trashAgeDays
+        minimumAutoSelectBytes = try c.decodeIfPresent(Int64.self, forKey: .minimumAutoSelectBytes) ?? d.minimumAutoSelectBytes
+        userProtectedPaths = try c.decodeIfPresent(Set<String>.self, forKey: .userProtectedPaths) ?? d.userProtectedPaths
+    }
 }
 
 /// Decides what may be deleted, and separately, what may be pre-selected for the user.

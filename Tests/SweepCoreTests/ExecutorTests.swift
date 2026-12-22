@@ -21,11 +21,30 @@ struct ExecutorTests {
         let a = f.file("Library/Caches/gone/a.bin", bytes: 4096)
         _ = a
         let target = f.root + "/Library/Caches/gone"
-        let executor = CleanupExecutor(safety: f.engine, permanentOverride: true)
-        let report = executor.run(items: [item(target)])
+        let report = f.executor().run(items: [item(target)])
         #expect(report.succeeded.count == 1)
         #expect(report.verifiedBytesFreed > 0)
         #expect(!FS.exists(target))
+    }
+
+    @Test("Only something already in the Trash is ever deleted for good")
+    func permanentOnlyInTrash() {
+        let f = Fixture()
+        for category in SweepCategory.allCases where category != .trash {
+            let path = f.file("Library/Caches/\(category.rawValue)/a.bin", bytes: 4096)
+            let report = f.executor().run(items: [item((path as NSString).deletingLastPathComponent, category: category)])
+            #expect(report.outcomes.first?.status == .trashed, "\(category)")
+        }
+        // Labelled as Trash but living elsewhere, including iCloud Drive's own trash folder.
+        let stray = f.file("Documents/keep.bin", bytes: 4096)
+        #expect(f.executor().run(items: [item(stray, category: .trash)]).outcomes.first?.status == .trashed)
+        let cloud = f.file("Library/Mobile Documents/.Trash/a.bin", bytes: 4096)
+        #expect(f.executor().run(items: [item(cloud, category: .trash)]).outcomes.first?.status == .skipped)
+        #expect(FS.exists(cloud))
+
+        let trashed = f.file(".Trash/old.bin", bytes: 4096)
+        #expect(f.executor().run(items: [item(trashed, category: .trash)]).outcomes.first?.status == .deleted)
+        #expect(!FS.exists(trashed))
     }
 
     @Test("Refuses an item that changed between the scan and the cleanup")
@@ -40,7 +59,7 @@ struct ExecutorTests {
                          risk: .safe, rationale: [], autoSelected: true)
         FileManager.default.createFile(atPath: path, contents: Data(count: 8192))
 
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: [candidate])
+        let report = f.executor().run(items: [candidate])
         #expect(report.succeeded.isEmpty)
         #expect(report.problems.first?.status == .skipped)
         #expect(report.problems.first?.reason == SafetyEngine.Refusal.changed.rawValue)
@@ -53,7 +72,7 @@ struct ExecutorTests {
         let target = f.root + "/Library/Caches/never"
         let candidate = Item(category: .userCaches, path: target, displayName: "never",
                              bytes: 100, modified: Date(), risk: .safe, rationale: [], autoSelected: true)
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: [candidate])
+        let report = f.executor().run(items: [candidate])
         #expect(report.problems.first?.reason == SafetyEngine.Refusal.notFound.rawValue)
     }
 
@@ -63,7 +82,7 @@ struct ExecutorTests {
         let target = f.dir("Library/Keychains")
         let candidate = Item(category: .userCaches, path: target, displayName: "Keychains",
                              bytes: 100, modified: Date(), risk: .safe, rationale: [], autoSelected: true)
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: [candidate])
+        let report = f.executor().run(items: [candidate])
         #expect(report.succeeded.isEmpty)
         #expect(FS.exists(target))
     }
@@ -75,7 +94,7 @@ struct ExecutorTests {
         for risk in [Risk.unknown, .protected] {
             let candidate = Item(category: .appLeftovers, path: target, displayName: "x",
                                  bytes: 100, modified: Date(), risk: risk, rationale: [])
-            let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: [candidate])
+            let report = f.executor().run(items: [candidate])
             #expect(report.succeeded.isEmpty)
             #expect(FS.exists(target))
         }
@@ -89,7 +108,7 @@ struct ExecutorTests {
         let link = f.symlink("Library/Caches/link", to: f.root + "/real-data")
         let candidate = Item(category: .userCaches, path: link, displayName: "link",
                              bytes: 100, modified: Date(), risk: .safe, rationale: [], autoSelected: true)
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: [candidate])
+        let report = f.executor().run(items: [candidate])
         #expect(report.succeeded.isEmpty)
         #expect(FS.exists(f.root + "/real-data/precious.bin"), "the link's target must be untouched")
     }
@@ -107,7 +126,7 @@ struct ExecutorTests {
                      Item(category: .userCaches, path: bad, displayName: "missing", bytes: 1,
                           modified: Date(), risk: .safe, rationale: []),
                      item(good2)]
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: items)
+        let report = f.executor().run(items: items)
         #expect(report.succeeded.count == 2)
         #expect(report.problems.count == 1)
         #expect(report.problems.allSatisfy { $0.reason?.isEmpty == false })
@@ -122,7 +141,7 @@ struct ExecutorTests {
             Item(category: .userCaches, path: "/etc/passwd", displayName: "passwd",
                  bytes: 1, modified: Date(), risk: .safe, rationale: []),
         ]
-        let report = CleanupExecutor(safety: f.engine, permanentOverride: true).run(items: items)
+        let report = f.executor().run(items: items)
         #expect(report.problems.count == 2)
         for problem in report.problems {
             #expect((problem.reason ?? "").count > 5)
@@ -308,6 +327,32 @@ struct HistoryTests {
         // Survives a fresh instance reading from disk.
         let reopened = HistoryStore(directory: dir)
         #expect(await reopened.all().count == 1)
+    }
+
+    @Test("A history file from 1.1 loads, and an entry from a newer version does not hide the rest")
+    func toleratesOtherVersions() async throws {
+        let f = Fixture("history")
+        let url = URL(fileURLWithPath: f.root + "/history.json")
+        func run(_ id: Int, _ category: String, _ status: String) -> String {
+            """
+            {"id":"00000000-0000-0000-0000-00000000000\(id)","started":"2026-10-01T10:00:00Z","finished":"2026-10-01T10:01:00Z",
+             "verifiedBytesFreed":5,"cancelled":false,
+             "outcomes":[{"path":"/x","displayName":"x","category":"\(category)","bytes":5,"status":"\(status)","trashPath":"/t/x"}]}
+            """
+        }
+        try "[\(run(1, "userCaches", "trashed")),\(run(2, "fromTheFuture", "teleported")),{\"odd\":1}]"
+            .write(to: url, atomically: true, encoding: .utf8)
+        let store = HistoryStore(directory: URL(fileURLWithPath: f.root))
+        let all = await store.all()
+        #expect(all.count == 2)
+        #expect(all[0].recoverable)
+        #expect(all[1].outcomes[0].status == .unrecognised)
+        #expect(all[1].succeeded.isEmpty && !all[1].recoverable)
+
+        // The entry that could not be read is kept in a copy before the file is rewritten.
+        #expect(await store.record(all[0]))
+        let kept = try FileManager.default.contentsOfDirectory(atPath: f.root).filter { $0.contains(".unreadable-") }
+        #expect(kept.count == 1)
     }
 
     @Test("Caps its own growth")

@@ -25,7 +25,10 @@ final class AppModel {
     var completedCategories: Set<SweepCategory> = []
     var cleanupProgress: (completed: Int, total: Int, current: String)?
     var errorMessage: String?
-    var settings = Settings.load(from: Settings.defaultURL)
+    var settings: Settings
+    /// The settings file could not be read, so the protected list may be incomplete. Cleaning is
+    /// blocked until the user has looked at it.
+    var settingsNeedReview: Bool
     var fullDiskAccess: FullDiskAccess.Status = .indeterminate
     var history: [CleanupReport] = []
     var storage: StorageOverview?
@@ -47,6 +50,12 @@ final class AppModel {
     private var undoTask: Task<Void, Never>?
     private var storageObservers: [any NSObjectProtocol] = []
 
+    init() {
+        let loaded = Settings.open(at: Settings.defaultURL)
+        settings = loaded.settings
+        settingsNeedReview = loaded.needsReview
+    }
+
     // MARK: - Derived
 
     var selectedItems: [Item] {
@@ -58,8 +67,11 @@ final class AppModel {
     /// False while quitting to install an update would cut work off or take away Put Back.
     var safeToQuit: Bool {
         !isBusy && !protection.isWorking
-            && !(phase == .done && undoResult == nil && cleanupReport?.recoverable == true)
+            && !canUndo
     }
+
+    /// Put Back is on offer right now.
+    var canUndo: Bool { phase == .done && undoResult == nil && cleanupReport?.recoverable == true }
 
     func items(in category: SweepCategory) -> [Item] {
         report?.categories.first { $0.category == category }?.items ?? []
@@ -214,11 +226,12 @@ final class AppModel {
     // MARK: - Selection
 
     func toggle(_ item: Item) {
+        guard item.isSelectable else { return }
         if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
     }
 
     func setSelection(for category: SweepCategory, selected: Bool) {
-        for item in items(in: category) where item.risk != .protected {
+        for item in items(in: category) where item.isSelectable {
             if selected { selection.insert(item.id) } else { selection.remove(item.id) }
         }
     }
@@ -230,7 +243,7 @@ final class AppModel {
     }
 
     func selectionState(for category: SweepCategory) -> Bool? {
-        let ids = items(in: category).map(\.id)
+        let ids = items(in: category).filter(\.isSelectable).map(\.id)
         guard !ids.isEmpty else { return false }
         let n = ids.filter { selection.contains($0) }.count
         return n == 0 ? false : (n == ids.count ? true : nil)
@@ -239,12 +252,11 @@ final class AppModel {
     // MARK: - Cleanup
 
     func runCleanup() {
-        guard !isBusy, !selectedItems.isEmpty else { return }
+        guard !isBusy, !settingsNeedReview, !selectedItems.isEmpty else { return }
         phase = .cleaning
         let items = selectedItems
         let executor = CleanupExecutor(
-            safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()),
-            permanentOverride: settings.deletePermanently)
+            safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()))
         let running = RunningApps(
             bundleIDs: Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)))
 
@@ -318,7 +330,7 @@ final class AppModel {
         return history.flatMap(\.outcomes).filter {
             $0.displayName.lowercased().contains(q)
                 || $0.path.lowercased().contains(q)
-                || $0.category.title.lowercased().contains(q)
+                || $0.categoryTitle.lowercased().contains(q)
         }
     }
 
@@ -345,7 +357,20 @@ final class AppModel {
     }
 
     func saveSettings() {
-        settings.save(to: Settings.defaultURL)
+        // While the list is unconfirmed the unreadable file stays as it is; confirming saves.
+        guard !settingsNeedReview else { return }
+        if !settings.save(to: Settings.defaultURL) {
+            errorMessage = "Sweep could not save your settings. Check that your disk has free space and that you can write to ~/Library/Application Support/Sweep."
+        }
+    }
+
+    /// The user has reviewed the protected list after the settings file could not be read.
+    func confirmProtectedList() {
+        guard settings.replaceUnreadable(at: Settings.defaultURL) else {
+            errorMessage = "Sweep could not save the protected list. Check that you can write to ~/Library/Application Support/Sweep."
+            return
+        }
+        settingsNeedReview = false
     }
 
     /// Turns the protection pass on or off for future scans, and persists the choice.

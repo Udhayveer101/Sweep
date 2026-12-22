@@ -59,8 +59,6 @@ public enum FullDiskAccess {
 public struct Settings: Codable, Sendable, Equatable {
     /// User-extensible protection tier, on top of the immutable one in `SafetyEngine`.
     public var protectedPaths: [String] = []
-    /// Off by default and deliberately hard to reach: Trash-first is the safety net.
-    public var deletePermanently = false
     public var policy = SafetyPolicy()
     /// Opt-in only, and it never relaxes any safety rule.
     public var showTechnicalDetail = false
@@ -81,16 +79,14 @@ public struct Settings: Codable, Sendable, Equatable {
     /// Decodes leniently: every field falls back to its default when the key is absent.
     ///
     /// Swift's synthesised decoding throws on a missing key even when the property has a default
-    /// value, and `load(from:)` turns any throw into a fresh `Settings()`. Without this, adding a
-    /// single new setting would silently discard the user's protected paths and preferences on
-    /// first launch of the new version. Verified by `SettingsTests`.
+    /// value. Without this, adding a single new setting would make every older file unreadable on
+    /// first launch of the new version. Verified by `SettingsTests`. A `deletePermanently` key
+    /// from 1.1 is ignored: only the Trash is ever emptied for good.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Settings()
         protectedPaths = try container.decodeIfPresent([String].self, forKey: .protectedPaths)
             ?? defaults.protectedPaths
-        deletePermanently = try container.decodeIfPresent(Bool.self, forKey: .deletePermanently)
-            ?? defaults.deletePermanently
         policy = try container.decodeIfPresent(SafetyPolicy.self, forKey: .policy) ?? defaults.policy
         showTechnicalDetail = try container.decodeIfPresent(Bool.self, forKey: .showTechnicalDetail)
             ?? defaults.showTechnicalDetail
@@ -99,24 +95,96 @@ public struct Settings: Codable, Sendable, Equatable {
             ?? defaults.protectionEnabled
     }
 
-    public static func load(from url: URL) -> Settings {
-        guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder.sweep.decode(Settings.self, from: data) else { return Settings() }
-        return s
+    // MARK: Persistence
+
+    public struct Loaded: Sendable {
+        public var settings: Settings
+        /// The file on disk exists but could not be read. Cleaning must wait until the user has
+        /// looked at the protected list, because entries may be missing from it.
+        public var needsReview: Bool
     }
 
-    public func save(to url: URL) {
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? JSONEncoder.sweep.encode(self).write(to: url, options: [.atomic])
-        // Settings can hold a threat-feed access key, so this file is owner-only like the
-        // history log and the definitions. Written every save because an atomic write replaces
-        // the file, and the replacement is created with the process umask.
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    /// Loads settings without ever mistaking a damaged file for a missing one.
+    ///
+    /// A missing file means a new install and yields defaults. An unreadable file falls back to
+    /// the last copy that loaded, and says so: silently using defaults would empty the user's
+    /// protected list, and the next save would make that permanent.
+    public static func open(at url: URL) -> Loaded {
+        switch read(url) {
+        case .missing where !FS.exists(lastGoodURL(for: url).path):
+            return Loaded(settings: Settings(), needsReview: false)
+        case .loaded(let settings):
+            return Loaded(settings: settings, needsReview: false)
+        case .missing, .unreadable:
+            if case .loaded(let settings) = read(lastGoodURL(for: url)) {
+                return Loaded(settings: settings, needsReview: true)
+            }
+            return Loaded(settings: Settings(), needsReview: true)
+        }
+    }
+
+    public static func load(from url: URL) -> Settings { open(at: url).settings }
+
+    /// Saves, unless that would overwrite a file Sweep could not read. Returns false when nothing
+    /// was written.
+    @discardableResult
+    public func save(to url: URL) -> Bool {
+        if case .unreadable = Self.read(url) { return false }
+        guard let data = try? JSONEncoder.sweep.encode(self) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            // Settings can hold a threat-feed access key, so both copies are owner-only. Set on
+            // every save because an atomic write creates the replacement with the process umask.
+            for target in [url, Self.lastGoodURL(for: url)] {
+                try data.write(to: target, options: [.atomic])
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// The user has seen the protected list and confirmed it. The damaged file is kept beside the
+    /// new one rather than deleted, so nothing in it is lost.
+    @discardableResult
+    public func replaceUnreadable(at url: URL) -> Bool {
+        if case .unreadable = Self.read(url) {
+            guard FileSafekeeping.moveAside(url) else { return false }
+        }
+        return save(to: url)
+    }
+
+    static func lastGoodURL(for url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("last-good.json")
+    }
+
+    private enum ReadResult { case missing, loaded(Settings), unreadable }
+
+    private static func read(_ url: URL) -> ReadResult {
+        guard FS.exists(url.path) else { return .missing }
+        guard let data = try? Data(contentsOf: url),
+              let settings = try? JSONDecoder.sweep.decode(Settings.self, from: data) else { return .unreadable }
+        return .loaded(settings)
     }
 
     public static var defaultURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Sweep/settings.json")
+    }
+}
+
+/// Keeps a file Sweep cannot decode instead of overwriting it.
+enum FileSafekeeping {
+    /// Renames `url` to `<name>.unreadable-<timestamp>.<ext>` in the same folder.
+    @discardableResult
+    static func moveAside(_ url: URL) -> Bool {
+        guard FS.exists(url.path) else { return true }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let name = url.deletingPathExtension().lastPathComponent
+        let kept = url.deletingLastPathComponent()
+            .appendingPathComponent("\(name).unreadable-\(stamp).\(url.pathExtension)")
+        return (try? FileManager.default.moveItem(at: url, to: kept)) != nil
     }
 }

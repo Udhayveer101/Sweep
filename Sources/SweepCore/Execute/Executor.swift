@@ -4,13 +4,39 @@ import Foundation
 /// failure is isolated, and every outcome is verified afterwards rather than assumed.
 public struct CleanupExecutor: Sendable {
     public let safety: SafetyEngine
-    /// When false, items go to the Trash and stay recoverable. Only the Trash category itself
-    /// is ever removed permanently, because "empty the Trash" has no other meaning.
-    public let permanentOverride: Bool
+    let disposal: Disposal
 
-    public init(safety: SafetyEngine, permanentOverride: Bool = false) {
+    public init(safety: SafetyEngine) {
+        self.init(safety: safety, disposal: .system)
+    }
+
+    /// Tests inject a disposal so a fixture never lands in the real Trash.
+    init(safety: SafetyEngine, disposal: Disposal) {
         self.safety = safety
-        self.permanentOverride = permanentOverride
+        self.disposal = disposal
+    }
+
+    /// The only two ways Sweep makes something go away.
+    struct Disposal: Sendable {
+        /// Moves the path to the Trash and returns where it went.
+        var trash: @Sendable (String) throws -> String?
+        /// Deletes for good. Reached only through `isPermanent`.
+        var remove: @Sendable (String) throws -> Void
+
+        static let system = Disposal(
+            trash: { path in
+                var resulting: NSURL?
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &resulting)
+                return (resulting as URL?)?.path
+            },
+            remove: { try FileManager.default.removeItem(atPath: $0) })
+    }
+
+    /// Whether removing this item deletes it for good. True only for something that already sits
+    /// in the user's own Trash, because "empty the Trash" has no other meaning. The location is
+    /// checked as well as the category, so a mislabelled item can only ever be trashed.
+    func isPermanent(_ item: Item) -> Bool {
+        item.category == .trash && FS.isDescendant(FS.lexical(item.path), of: safety.home + "/.Trash")
     }
 
     /// Re-checks everything that could have changed between the scan and now.
@@ -64,16 +90,13 @@ public struct CleanupExecutor: Sendable {
                 continue
             }
 
-            let permanent = permanentOverride || item.category == .trash
+            let permanent = isPermanent(item)
             do {
                 var trashPath: String?
                 if permanent {
-                    try FileManager.default.removeItem(atPath: item.path)
+                    try disposal.remove(item.path)
                 } else {
-                    var resulting: NSURL?
-                    try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path),
-                                                      resultingItemURL: &resulting)
-                    trashPath = (resulting as URL?)?.path
+                    trashPath = try disposal.trash(item.path)
                 }
                 // Verify rather than assume. A "successful" call that left the path in place
                 // must not be reported as freed space.

@@ -211,7 +211,7 @@ struct ResultsView: View {
             ResultsFooter(confirming: $confirming)
         }
         .confirmationDialog(confirmTitle, isPresented: $confirming) {
-            Button(model.settings.deletePermanently ? "Delete Permanently" : "Move to Trash",
+            Button(trashCount == model.selectedItems.count ? "Delete Permanently" : "Clean",
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -224,14 +224,16 @@ struct ResultsView: View {
     }
 
     private var confirmMessage: String {
-        let trashPart = model.settings.deletePermanently
-            ? "These will be deleted permanently and cannot be recovered. You turned this on in Settings."
-            : "Everything goes to the Trash, so you can put it back. Sweep also offers a 15-second undo afterwards."
-        let trashCategory = model.selectedItems.contains { $0.category == .trash }
-            ? " Items already in the Trash are removed permanently, which is what emptying the Trash means."
-            : ""
-        return trashPart + trashCategory
+        let others = model.selectedItems.count - trashCount
+        // The part that cannot be undone comes first.
+        let permanent = trashCount > 0
+            ? "\(trashCount) item(s) already in the Trash will be deleted for good. This cannot be undone. " : ""
+        let recoverable = others > 0
+            ? "\(trashCount > 0 ? "The other \(others) item(s) go" : "Everything goes") to the Trash, and you can put it back from here or from History." : ""
+        return permanent + recoverable
     }
+
+    private var trashCount: Int { model.selectedItems.filter { $0.category == .trash }.count }
 }
 
 struct EmptyResultsView: View {
@@ -299,7 +301,7 @@ struct CategoryRow: View {
                     .imageScale(.large)
             }
             .buttonStyle(.borderless)
-            .disabled(result.items.isEmpty)
+            .disabled(!result.items.contains(where: \.isSelectable))
             .help(selectionHelp)
             .accessibilityLabel("\(result.category.title): \(selectionHelp)")
 
@@ -445,7 +447,8 @@ struct ItemRow: View {
                 Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
                                          set: { _ in model.toggle(item) }))
                     .labelsHidden()
-                    .disabled(item.risk == .protected)
+                    .disabled(!item.isSelectable)
+                    .help(item.isSelectable ? "" : "Sweep could not tell what this belongs to, so it will not remove it.")
                     .accessibilityLabel("Select \(item.displayName)")
 
                 // The picture answers "which app or file is this?" before any text is read.
@@ -576,13 +579,13 @@ struct ResultsFooter: View {
             }
             .buttonStyle(.link)
             Button("Start Over") { model.reset() }
-            Button(model.settings.deletePermanently ? "Delete…" : "Move to Trash…") {
+            Button("Clean…") {
                 confirming = true
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(model.selectedItems.isEmpty)
-            .keyboardShortcut(.defaultAction)
+            .disabled(model.selectedItems.isEmpty || model.settingsNeedReview)
+            .help(model.settingsNeedReview ? "Check your protected list first." : "")
         }
         .padding(16)
     }
@@ -652,9 +655,10 @@ struct DoneView: View {
             Divider()
             HStack {
                 Spacer()
+                // No Return shortcut while Put Back is on offer: leaving this screen takes it away.
                 Button("Done") { model.reset() }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(model.canUndo ? nil : .defaultAction)
             }
             .padding(16)
         }
@@ -764,8 +768,39 @@ struct SucceededList: View {
 
 // MARK: - Settings
 
+/// Shown when the settings file could not be read. Cleaning stays off until it is answered.
+struct SettingsReviewBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.settingsNeedReview {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Check your protected list before cleaning", systemImage: "exclamationmark.triangle")
+                    .font(.headline)
+                Text("Sweep could not read its settings file, so folders you protected may be missing from this list. Cleaning is off until you confirm it. The old file is kept.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.settings.protectedPaths.isEmpty {
+                    Text("No protected folders.").font(.callout)
+                }
+                ForEach(model.settings.protectedPaths, id: \.self) { path in
+                    Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                }
+                HStack {
+                    Button("Add…") { model.addProtectedPath() }
+                    Button("This List Is Right") { model.confirmProtectedList() }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.1))
+        }
+    }
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var pathToRemove: String?
 
     var body: some View {
         @Bindable var model = model
@@ -778,11 +813,8 @@ struct SettingsView: View {
                         HStack {
                             Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button("Remove") {
-                                model.settings.protectedPaths.removeAll { $0 == path }
-                                model.saveSettings()
-                            }
-                            .buttonStyle(.link)
+                            Button("Remove…") { pathToRemove = path }
+                                .buttonStyle(.link)
                         }
                     }
                     Button("Add…") { model.addProtectedPath() }
@@ -800,11 +832,6 @@ struct SettingsView: View {
                 Section("Advanced") {
                     Toggle("Show file paths and technical detail", isOn: $model.settings.showTechnicalDetail)
                         .onChange(of: model.settings.showTechnicalDetail) { model.saveSettings() }
-                    Toggle("Delete permanently instead of moving to the Trash",
-                           isOn: $model.settings.deletePermanently)
-                        .onChange(of: model.settings.deletePermanently) { model.saveSettings() }
-                    Text("Leaving this off is what makes a mistaken cleanup recoverable.")
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
@@ -814,6 +841,18 @@ struct SettingsView: View {
                 .tabItem { Label("History", systemImage: "clock") }
         }
         .frame(width: 520, height: 420)
+        .confirmationDialog("Stop protecting this?",
+                            isPresented: Binding(get: { pathToRemove != nil },
+                                                 set: { if !$0 { pathToRemove = nil } }),
+                            presenting: pathToRemove) { path in
+            Button("Stop Protecting", role: .destructive) {
+                model.settings.protectedPaths.removeAll { $0 == path }
+                model.saveSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { path in
+            Text("Sweep may list files in \(path) in future scans.")
+        }
     }
 }
 
@@ -846,7 +885,7 @@ struct HistoryView: View {
                     ForEach(matches) { outcome in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(outcome.displayName).lineLimit(1).truncationMode(.middle)
-                            Text("\(outcome.category.title) · \(Format.bytes(outcome.bytes)) · \(outcome.status.rawValue)")
+                            Text("\(outcome.categoryTitle) · \(Format.bytes(outcome.bytes)) · \(outcome.status.rawValue)")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }

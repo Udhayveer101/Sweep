@@ -9,6 +9,9 @@ import Foundation
 public actor HistoryStore {
     public let fileURL: URL
     private var cache: [CleanupReport]?
+    /// The file holds something this version could not read, so it is set aside before the next
+    /// write instead of being overwritten.
+    private var fileIsDamaged = false
 
     public init(directory: URL? = nil) {
         let base = directory ?? FileManager.default
@@ -19,12 +22,16 @@ public actor HistoryStore {
 
     public func all() -> [CleanupReport] {
         if let cache { return cache }
-        let loaded: [CleanupReport]
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder.sweep.decode([CleanupReport].self, from: data) {
-            loaded = decoded
-        } else {
-            loaded = []
+        var loaded: [CleanupReport] = []
+        if FS.exists(fileURL.path) {
+            // Entry by entry, so one run this version cannot read does not hide the others.
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder.sweep.decode([Lossy<CleanupReport>].self, from: data) {
+                loaded = decoded.compactMap(\.value)
+                fileIsDamaged = loaded.count != decoded.count
+            } else {
+                fileIsDamaged = true
+            }
         }
         cache = loaded
         return loaded
@@ -40,6 +47,10 @@ public actor HistoryStore {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
+            if fileIsDamaged {
+                guard FileSafekeeping.moveAside(fileURL) else { return false }
+                fileIsDamaged = false
+            }
             let data = try JSONEncoder.sweep.encode(reports)
             try data.write(to: fileURL, options: [.atomic])
             // Owner-only: the log lists paths that existed on this Mac.
@@ -57,7 +68,7 @@ public actor HistoryStore {
         return all().flatMap(\.outcomes).filter {
             $0.displayName.lowercased().contains(q)
                 || $0.path.lowercased().contains(q)
-                || $0.category.title.lowercased().contains(q)
+                || $0.categoryTitle.lowercased().contains(q)
         }
     }
 
@@ -69,6 +80,12 @@ public actor HistoryStore {
         cache = []
         try? FileManager.default.removeItem(at: fileURL)
     }
+}
+
+/// Decodes to nil instead of failing the array it sits in.
+struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 extension JSONEncoder {

@@ -38,6 +38,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             UpdateBanner()
+            SettingsReviewBanner()
             Group {
                 switch model.phase {
                 case .idle: HomeView()

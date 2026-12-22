@@ -142,6 +142,10 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         self.attribution = attribution
     }
 
+    /// Whether the user may tick this at all. The executor refuses the same two tiers, so ticking
+    /// one could only ever produce a total that is never cleaned.
+    public var isSelectable: Bool { risk != .protected && risk != .unknown }
+
     public func with(risk: Risk, rationale: [Rationale], autoSelected: Bool) -> Item {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes,
              modified: modified, fileCount: fileCount, risk: risk, confidence: confidence,
@@ -256,11 +260,21 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         /// Refused at delete time because re-validation failed. Always carries a reason.
         case skipped
         case failed
+        /// Written by a newer version of Sweep. Never counted as a success or as recoverable.
+        case unrecognised
+
+        /// A newer version's status must not make this version drop the whole history file,
+        /// which matters because an update can be rolled back.
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Status(rawValue: raw) ?? .unrecognised
+        }
     }
     public var id: String { path }
     public let path: String
     public let displayName: String
-    public let category: SweepCategory
+    /// Nil only when the record came from a version of Sweep with a category this one lacks.
+    public let category: SweepCategory?
     public let bytes: Int64
     public let status: Status
     /// Human-readable reason. Required for `.skipped` and `.failed`.
@@ -269,7 +283,20 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
     /// Where the item now lives in the Trash, when recoverable.
     public let trashPath: String?
 
-    public init(path: String, displayName: String, category: SweepCategory, bytes: Int64,
+    public var categoryTitle: String { category?.title ?? "Other" }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        category = try c.decodeIfPresent(String.self, forKey: .category).flatMap(SweepCategory.init(rawValue:))
+        bytes = try c.decode(Int64.self, forKey: .bytes)
+        status = try c.decode(Status.self, forKey: .status)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        trashPath = try c.decodeIfPresent(String.self, forKey: .trashPath)
+    }
+
+    public init(path: String, displayName: String, category: SweepCategory?, bytes: Int64,
                 status: Status, reason: String? = nil, trashPath: String? = nil) {
         self.path = path
         self.displayName = displayName
