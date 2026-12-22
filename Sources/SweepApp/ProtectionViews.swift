@@ -98,17 +98,18 @@ struct ProtectionStatusRow: View {
     }
 
     private func icon(_ report: MalwareReport) -> String {
-        if !report.threats.isEmpty { return "exclamationmark.shield.fill" }
+        if !report.threats.isEmpty || model.protection.selfProblem != nil { return "exclamationmark.shield.fill" }
         return report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled"
     }
 
     private func tint(_ report: MalwareReport) -> Color {
-        if !report.threats.isEmpty { return .orange }
+        if !report.threats.isEmpty || model.protection.selfProblem != nil { return .orange }
         return report.isTrulyClean ? .green : .secondary
     }
 
     private func headline(_ report: MalwareReport) -> String {
-        report.threats.isEmpty
+        if model.protection.selfProblem != nil { return "Sweep itself needs checking" }
+        return report.threats.isEmpty
             ? "No known threats found"
             : "\(report.threats.count) item(s) worth reviewing"
     }
@@ -141,6 +142,12 @@ struct ProtectionSummary: View {
         let protection = model.protection
         if let report = protection.report, !protection.hasThreats {
             VStack(alignment: .leading, spacing: 6) {
+                if let selfProblem = protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled")
                         .foregroundStyle(report.isTrulyClean ? .green : .secondary)
@@ -586,6 +593,11 @@ struct ProtectionFooter: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
+                if let selfProblem = model.protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
                 if let definitions = model.protection.definitions {
                     Text("Definitions: \(definitions.summary)"
                          + (definitions.trust == .unverified

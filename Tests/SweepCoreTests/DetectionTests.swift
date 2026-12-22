@@ -116,3 +116,40 @@ struct BlockedExtensionTests {
         #expect(try await !blocked(team: nil))
     }
 }
+
+/// Runs a system developer tool on fixture files only.
+@discardableResult
+func run(_ tool: String, _ arguments: [String]) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: tool)
+    process.arguments = arguments
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
+@Suite("Sweep's own signature")
+struct SelfCheckTests {
+
+    @Test("The running build passes, and a changed copy of an ad-hoc bundle does not")
+    func changedCopy() throws {
+        #expect(CodeSignatureInspector.selfProblem() == nil)
+
+        let f = Fixture("detect-self")
+        let app = f.dir("Sweep.app/Contents/MacOS")
+        let binary = app + "/Sweep"
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: binary)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "Sweep", "CFBundleIdentifier": "test.sweep",
+                               "CFBundlePackageType": "APPL"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.root + "/Sweep.app/Contents/Info.plist"))
+        try Data("original".utf8).write(to: URL(fileURLWithPath: f.dir("Sweep.app/Contents/Resources") + "/a.txt"))
+        #expect(try run("/usr/bin/codesign", ["-f", "-s", "-", f.root + "/Sweep.app"]) == 0)
+        #expect(CodeSignatureInspector.selfProblem(at: f.root + "/Sweep.app") == nil)
+
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: f.root + "/Sweep.app/Contents/Resources/a.txt"))
+        #expect(CodeSignatureInspector.selfProblem(at: f.root + "/Sweep.app") != nil)
+    }
+}
