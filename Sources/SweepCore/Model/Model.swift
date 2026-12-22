@@ -217,6 +217,8 @@ public struct CategoryResult: Sendable, Identifiable {
     /// Found but deliberately not offered: Apple's own caches, and files that are not the user's.
     public var hiddenCount = 0
     public var hiddenBytes: Int64 = 0
+    /// Each thing that was left out, in use or protected, for the counts that open into a list.
+    public var leftOut: [LeftOut] = []
 
     public init(category: SweepCategory, items: [Item] = [], skipped: [SkipRecord] = [],
                 failure: ScanFailure? = nil, unreadableRoots: [String] = []) {
@@ -235,6 +237,28 @@ public struct CategoryResult: Sendable, Identifiable {
     /// What could be cleaned, so rows that are only shown do not count.
     public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.isSelectable ? $1.bytes : 0) } }
     public var selectedBytes: Int64 { items.filter(\.autoSelected).reduce(0) { $0 + $1.bytes } }
+
+    /// "N in use: quit the app and scan again."
+    public var inUse: [LeftOut] { leftOut.filter { $0.reason == .inUse } }
+    /// "N protected". `hiddenCount` also counts the ones too small or empty to list.
+    public var protectedItems: [LeftOut] { leftOut.filter(\.isProtected) }
+}
+
+/// Something a scan found and will not offer. Never selectable, and in no total.
+public struct LeftOut: Sendable, Hashable, Identifiable {
+    public var id: String { path }
+    public let path: String
+    public let bytes: Int64
+    public let reason: SafetyEngine.Refusal
+    /// The app to quit, when the reason is `.inUse` and Sweep knows it.
+    public let app: String?
+    public var isProtected: Bool { reason != .inUse && reason != .cloudNotReady }
+    public init(path: String, bytes: Int64, reason: SafetyEngine.Refusal, app: String? = nil) {
+        self.path = path
+        self.bytes = bytes
+        self.reason = reason
+        self.app = app
+    }
 }
 
 public struct SkipRecord: Sendable, Codable, Hashable, Error {
@@ -283,6 +307,13 @@ public struct ScanReport: Sendable {
     public var hiddenCount: Int { categories.reduce(0) { $0 + $1.hiddenCount } }
     public var hiddenBytes: Int64 { categories.reduce(0) { $0 + $1.hiddenBytes } }
     public var allItems: [Item] { categories.flatMap(\.items) }
+    /// Once per path, since several scanners read the same folders.
+    public var leftOut: [LeftOut] {
+        var seen = Set<String>()
+        return categories.flatMap(\.leftOut).filter { seen.insert($0.path).inserted }
+    }
+    public var inUse: [LeftOut] { leftOut.filter { $0.reason == .inUse } }
+    public var protectedItems: [LeftOut] { leftOut.filter(\.isProtected) }
     public var totalBytes: Int64 { categories.reduce(0) { $0 + $1.totalBytes } }
     public var recommendedBytes: Int64 { categories.reduce(0) { $0 + $1.selectedBytes } }
     public var partial: Bool { cancelled || categories.contains { $0.failure != nil } }

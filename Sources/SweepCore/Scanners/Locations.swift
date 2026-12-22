@@ -47,6 +47,7 @@ extension CategoryResult {
         unreadableRoots += other.unreadableRoots
         hiddenCount += other.hiddenCount
         hiddenBytes += other.hiddenBytes
+        leftOut += other.leftOut
     }
 }
 
@@ -86,7 +87,14 @@ extension CacheScanner {
             let identity = ContainerMetadata.owningBundleID(ofContainerAt: entry) ?? name
             guard !name.hasPrefix("."), !isApples(name), !isApples(identity),
                   InstalledApps.looksLikeBundleID(identity),
-                  ctx.installed.owner(of: identity) == .installed, !ctx.isRunning(identity) else { continue }
+                  ctx.installed.owner(of: identity) == .installed else { continue }
+            if ctx.isRunning(identity) {
+                let cache = entry + "/Data/Library/Caches"
+                if FS.exists(cache) {
+                    ctx.withhold(cache, .inUse, app: ctx.runningName(identity), into: &result)
+                }
+                continue
+            }
             ctx.offerForReview(entry + "/Data/Library/Caches", category: category, name: "\(identity) cache",
                                why: "A cache inside this app's container. Sweep has not checked that the app rebuilds it.",
                                owner: identity, attribution: .exactBundleID, into: &result)
@@ -97,7 +105,7 @@ extension CacheScanner {
     /// installed Electron app by the app's own names.
     func electronCaches(_ ctx: ScanContext, into result: inout CategoryResult) {
         var owners: [String: [String]] = [:]
-        var open = Set<String>()
+        var open: [String: String] = [:]
         for app in ctx.installed.appPaths
         where FS.exists(app + "/Contents/Frameworks/Electron Framework.framework") {
             guard let data = FileManager.default.contents(atPath: app + "/Contents/Info.plist"),
@@ -108,14 +116,20 @@ extension CacheScanner {
             let running = ctx.isRunning(id) || ctx.runningApps.bundlePaths.contains { FS.normalize($0) == FS.normalize(app) }
             for name in Set(names.compactMap { $0?.lowercased() }) {
                 owners[name, default: []].append(id)
-                if running { open.insert(name) }
+                if running { open[name] = id }
             }
         }
         guard !owners.isEmpty else { return }
         for entry in ctx.rootChildren(ctx.path("Library/Application Support"), into: &result) {
             if Task.isCancelled { return }
             let folder = (entry as NSString).lastPathComponent
-            guard let id = owners[folder.lowercased()]?.first, !open.contains(folder.lowercased()) else { continue }
+            guard let id = owners[folder.lowercased()]?.first else { continue }
+            if let running = open[folder.lowercased()] {
+                for cache in Self.electronCaches where FS.exists(entry + "/" + cache) {
+                    ctx.withhold(entry + "/" + cache, .inUse, app: ctx.runningName(running), into: &result)
+                }
+                continue
+            }
             for cache in Self.electronCaches {
                 ctx.offerForReview(entry + "/" + cache, category: category, name: "\(folder): \(cache)",
                                    why: "A cache inside this app's profile. Sweep has not checked that the app rebuilds it.",

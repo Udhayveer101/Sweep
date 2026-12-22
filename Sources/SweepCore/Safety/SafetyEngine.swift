@@ -280,6 +280,7 @@ public struct SafetyEngine: Sendable {
         case notSynced = "Not a single file that syncs through iCloud."
         case cloudTrash = "In iCloud Drive's Trash. Empty it from Recently Deleted in Finder."
         case notAllowListed = "Not one of the cache folders Sweep knows how to clean."
+        case notYours = "Belongs to another user, or macOS guards it, so it could not be removed."
     }
 
     // MARK: - Narrow exceptions
