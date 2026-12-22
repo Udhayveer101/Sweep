@@ -79,4 +79,17 @@ struct ReadOnlyExtrasTests {
         #expect(verdict(600_000_000).risk == .review)
         #expect(verdict(600_000_000).rationale.contains { $0.rule == "Large leftover" })
     }
+
+    @Test("Local snapshots are listed, and anything else reads as could not check")
+    func snapshots() {
+        func check(_ status: Int32, _ text: String) -> LocalSnapshots {
+            LocalSnapshots.check { _, _, _ in CommandOutput(status: status, text: text) }
+        }
+        let name = "com.apple.TimeMachine.2026-12-01-101010.local"
+        #expect(check(0, "Snapshots for disk /:\n\(name)\n") == .listed([name]))
+        #expect(check(0, "Snapshots for disk /:\n") == .listed([]))
+        #expect(check(1, "Snapshots for disk /:\n") == .couldNotCheck)
+        #expect(check(0, "tmutil: something went wrong") == .couldNotCheck)
+        #expect(LocalSnapshots.check { _, _, _ in nil } == .couldNotCheck)
+    }
 }
