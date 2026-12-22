@@ -47,5 +47,5 @@ jobs:
           name: Sweep-dmg
           path: build/*.dmg
 
-# Signing and notarization are deliberately absent: they run on the owner's Mac through
+# Signing is deliberately absent: it runs on the owner's Mac through
 # make-release.sh, so no certificate or credential is ever stored in GitHub.
