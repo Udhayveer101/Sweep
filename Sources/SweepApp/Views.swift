@@ -250,6 +250,7 @@ struct ProtectionRow: View {
 
 struct ScanningView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 20) {
@@ -274,6 +275,8 @@ struct ScanningView: View {
             Text("Found so far: \(Format.bytes(model.scanProgress.totalBytes))")
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.scanProgress.totalBytes)
 
             if let phase = model.protection.phase {
                 HStack(spacing: 8) {

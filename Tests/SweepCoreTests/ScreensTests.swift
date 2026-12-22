@@ -161,6 +161,20 @@ struct ScreensTests {
                                 started: Date(), finished: Date(), cancelled: false, limitedByPermissions: false)
         #expect(report.remove(under: ["/x/a"]).count == 2)
         #expect(report.allItems.map(\.path) == ["/x/ab"])
+        #expect(report.totalBytes == 1)
+    }
+
+    @Test("The running total stays right over a very long list")
+    func manyRows() {
+        let items = (0..<50_000).map {
+            Item(category: .userCaches, path: "/x/\($0)", displayName: "\($0)", bytes: 2,
+                 modified: Date(), risk: .safe, rationale: [])
+        }
+        var selection = ItemSelection(items)
+        for item in items.prefix(100) { selection.set(item, to: false) }
+        let (count, bytes) = (selection.count, selection.bytes)
+        #expect(count == 49_900)
+        #expect(bytes == 99_800)
     }
 
     @Test("Hidden line appears only when something was hidden")
