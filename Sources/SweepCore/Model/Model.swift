@@ -345,18 +345,36 @@ public struct CleanupReport: Sendable, Codable, Hashable, Identifiable {
     public let started: Date
     public let finished: Date
     public var outcomes: [ItemOutcome]
-    /// Bytes confirmed gone by the verification pass: not the bytes we hoped to free.
+    /// Bytes confirmed gone for good by the verification pass: not the bytes we hoped to free.
+    /// Records written before 1.3 also counted what was only moved; read `freedBytes` instead.
     public var verifiedBytesFreed: Int64
     public let cancelled: Bool
+    /// Bytes now in the Trash, which emptying it would free. Nil in records from before 1.3.
+    public var bytesMovedToTrash: Int64?
+    /// Clones or snapshots may hold some of these blocks, so say "up to".
+    public var sizeIsUpperBound: Bool?
 
     public init(id: UUID = UUID(), started: Date, finished: Date, outcomes: [ItemOutcome],
-                verifiedBytesFreed: Int64, cancelled: Bool) {
+                verifiedBytesFreed: Int64, cancelled: Bool,
+                bytesMovedToTrash: Int64? = nil, sizeIsUpperBound: Bool? = nil) {
         self.id = id
         self.started = started
         self.finished = finished
         self.outcomes = outcomes
         self.verifiedBytesFreed = verifiedBytesFreed
         self.cancelled = cancelled
+        self.bytesMovedToTrash = bytesMovedToTrash
+        self.sizeIsUpperBound = sizeIsUpperBound
+    }
+
+    /// Space actually given back.
+    public var freedBytes: Int64 {
+        bytesMovedToTrash == nil ? bytes(.deleted) : verifiedBytesFreed
+    }
+    /// Space that is still taken until the Trash is emptied.
+    public var movedToTrashBytes: Int64 { bytesMovedToTrash ?? bytes(.trashed) }
+    private func bytes(_ status: ItemOutcome.Status) -> Int64 {
+        outcomes.reduce(0) { $0 + ($1.status == status ? $1.bytes : 0) }
     }
 
     public var succeeded: [ItemOutcome] { outcomes.filter { $0.status == .trashed || $0.status == .deleted } }

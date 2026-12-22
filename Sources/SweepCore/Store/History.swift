@@ -75,7 +75,7 @@ public actor HistoryStore {
     }
 
     public func totalBytesFreed() -> Int64 {
-        all().reduce(0) { $0 + $1.verifiedBytesFreed }
+        all().reduce(0) { $0 + $1.freedBytes }
     }
 
     public func clear() {

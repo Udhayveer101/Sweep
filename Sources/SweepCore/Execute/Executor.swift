@@ -118,6 +118,10 @@ public struct CleanupExecutor: Sendable {
         let started = Date()
         var outcomes: [ItemOutcome] = []
         var verified: Int64 = 0
+        var moved: Int64 = 0
+        var upTo = false
+        var linked: [FS.FileIdentity: SharedSpace.Linked] = [:]
+        var anyTrashed: Set<FS.FileIdentity> = []
         var cancelled = false
         let run = UUID()
         let writer = journal.writer()
@@ -160,6 +164,8 @@ public struct CleanupExecutor: Sendable {
             }
 
             let permanent = isPermanent(item)
+            // Measured now, while the files are still there.
+            let shared = SharedSpace.measure(item.path, seconds: recheckSeconds)
             var entry = CleanupJournal.Entry(
                 step: .moving, run: run, path: item.path, displayName: item.displayName,
                 category: item.category.rawValue, bytes: walk.bytes, identity: walk.identity,
@@ -205,11 +211,16 @@ public struct CleanupExecutor: Sendable {
                         bytes: item.bytes, status: .failed,
                         reason: "The system reported success but the item is still on disk."))
                 } else {
-                    verified += item.bytes
+                    if permanent { verified += walk.bytes } else { moved += walk.bytes }
+                    upTo = upTo || shared.mayShareBlocks
+                    for (file, found) in shared.linked where found.seen < found.names {
+                        linked[file, default: .init(names: found.names, bytes: found.bytes)].seen += found.seen
+                        if !permanent { anyTrashed.insert(file) }
+                    }
                     finish(.moved, trashPath: trashPath)
                     outcomes.append(ItemOutcome(
                         path: item.path, displayName: item.displayName, category: item.category,
-                        bytes: item.bytes, status: permanent ? .deleted : .trashed,
+                        bytes: walk.bytes, status: permanent ? .deleted : .trashed,
                         reason: nil, trashPath: trashPath, identity: walk.identity))
                 }
             } catch {
@@ -220,8 +231,11 @@ public struct CleanupExecutor: Sendable {
             }
         }
 
+        moved += SharedSpace.freedTogether(linked.filter { anyTrashed.contains($0.key) })
+        verified += SharedSpace.freedTogether(linked.filter { !anyTrashed.contains($0.key) })
         let report = CleanupReport(id: run, started: started, finished: Date(), outcomes: outcomes,
-                                   verifiedBytesFreed: verified, cancelled: cancelled)
+                                   verifiedBytesFreed: verified, cancelled: cancelled,
+                                   bytesMovedToTrash: moved, sizeIsUpperBound: upTo)
         onEvent(.finished(report))
         return report
     }

@@ -91,7 +91,10 @@ extension HistoryStore {
                 id: run, started: entries[0].time, finished: entries[entries.count - 1].time,
                 outcomes: outcomes,
                 verifiedBytesFreed: outcomes.filter { $0.status == .deleted }.reduce(0) { $0 + $1.bytes },
-                cancelled: true)
+                cancelled: true,
+                bytesMovedToTrash: outcomes.filter { $0.status == .trashed }.reduce(0) { $0 + $1.bytes },
+                // Never measured, so no promise.
+                sizeIsUpperBound: true)
             saved = record(report) && saved
             recovered.append(report)
         }

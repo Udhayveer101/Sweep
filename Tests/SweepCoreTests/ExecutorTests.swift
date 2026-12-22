@@ -23,7 +23,9 @@ struct ExecutorTests {
         let target = f.root + "/Library/Caches/gone"
         let report = f.executor().run(items: [item(target)])
         #expect(report.succeeded.count == 1)
-        #expect(report.verifiedBytesFreed > 0)
+        // Moved, not freed: the space is still taken until the Trash is emptied.
+        #expect(report.movedToTrashBytes > 0)
+        #expect(report.freedBytes == 0)
         #expect(!FS.exists(target))
     }
 
@@ -301,7 +303,7 @@ struct HistoryTests {
         let report = CleanupReport(
             started: Date(), finished: Date(),
             outcomes: [ItemOutcome(path: "/a/b/Slack cache", displayName: "Slack cache",
-                                   category: .userCaches, bytes: 500, status: .trashed)],
+                                   category: .userCaches, bytes: 500, status: .deleted)],
             verifiedBytesFreed: 500, cancelled: false)
         #expect(await store.record(report))
         #expect(await store.all().count == 1)

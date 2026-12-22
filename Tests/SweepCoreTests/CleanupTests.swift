@@ -351,3 +351,72 @@ struct JournalTests {
         #expect(other.restored.isEmpty)
     }
 }
+
+@Suite("Honest numbers")
+struct NumbersTests {
+
+    /// Two names for one file, one in each folder.
+    private func linkedPair(_ f: Fixture) -> (a: String, b: String) {
+        let file = f.file("Library/Caches/a/big.bin", bytes: 1_000_000)
+        f.dir("Library/Caches/b")
+        link(file, f.root + "/Library/Caches/b/same.bin")
+        return (f.root + "/Library/Caches/a", f.root + "/Library/Caches/b")
+    }
+
+    @Test("A hard link spread over two items is counted once, and only when both names go")
+    func hardLinksAcrossItems() {
+        let f = Fixture()
+        let pair = linkedPair(f)
+        let both = f.executor().run(items: [scanned(pair.a), scanned(pair.b)])
+        #expect(both.movedToTrashBytes >= 1_000_000 && both.movedToTrashBytes < 2_000_000)
+
+        let g = Fixture()
+        let one = g.executor().run(items: [scanned(linkedPair(g).a)])
+        #expect(one.movedToTrashBytes < 1_000_000, "the other name still holds the file")
+    }
+
+    @Test("Two names inside one item are counted once")
+    func hardLinksWithinItem() {
+        let f = Fixture()
+        let file = f.file("Library/Caches/a/big.bin", bytes: 1_000_000)
+        link(file, f.root + "/Library/Caches/a/same.bin")
+        let report = f.executor().run(items: [scanned(f.root + "/Library/Caches/a")])
+        #expect(report.movedToTrashBytes >= 1_000_000 && report.movedToTrashBytes < 2_000_000)
+    }
+
+    @Test("A clone makes the size an upper bound, an ordinary file does not")
+    func clones() {
+        let f = Fixture()
+        let file = f.file("Library/Caches/plain/a.bin", bytes: 1_000_000)
+        #expect(f.executor().run(items: [scanned(f.root + "/Library/Caches/plain")]).sizeIsUpperBound == false)
+
+        let original = f.file("Documents/a.bin", bytes: 1_000_000)
+        f.dir("Library/Caches/cloned")
+        #expect(clonefile(original, f.root + "/Library/Caches/cloned/a.bin", 0) == 0, "\(file)")
+        #expect(f.executor().run(items: [scanned(f.root + "/Library/Caches/cloned")]).sizeIsUpperBound == true)
+    }
+
+    @Test("Emptying the Trash counts as freed, and survives the history file")
+    func freed() async throws {
+        let f = Fixture()
+        let file = f.file(".Trash/old.bin", bytes: 1_000_000)
+        let report = f.executor().run(items: [scanned(file, category: .trash)])
+        #expect(report.freedBytes >= 1_000_000 && report.movedToTrashBytes == 0)
+
+        let history = HistoryStore(directory: URL(fileURLWithPath: f.dir("history")))
+        await history.record(report)
+        let reopened = HistoryStore(directory: URL(fileURLWithPath: f.root + "/history"))
+        #expect(await reopened.totalBytesFreed() == report.freedBytes)
+        let saved = try #require(await reopened.all().first)
+        #expect(saved.bytesMovedToTrash == 0 && saved.outcomes.first?.identity != nil)
+    }
+
+    @Test("An old record that counted a move as freed is read correctly")
+    func oldRecords() {
+        let old = CleanupReport(started: Date(), finished: Date(),
+                                outcomes: [ItemOutcome(path: "/a", displayName: "a", category: .userCaches,
+                                                       bytes: 500, status: .trashed)],
+                                verifiedBytesFreed: 500, cancelled: false)
+        #expect(old.freedBytes == 0 && old.movedToTrashBytes == 500)
+    }
+}
