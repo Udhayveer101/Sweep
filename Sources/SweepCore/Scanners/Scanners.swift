@@ -419,11 +419,16 @@ public struct LargeFileScanner: CleanupScanner {
     private func walk(_ dir: String, depth: Int, cutoff: Date, ctx: ScanContext, into result: inout CategoryResult) {
         guard depth < ctx.limits.maxDepth, !Task.isCancelled, !ctx.safety.blocksWalk(dir) else { return }
         let entries: [String]
-        switch FS.children(of: dir) {
-        case .success(let found): entries = found
-        case .failure(let skip):
-            result.skipped.append(skip)
-            return
+        if depth == 0 {
+            // A blocked search folder must never read as "Nothing found".
+            entries = ctx.rootChildren(dir, into: &result)
+        } else {
+            switch FS.children(of: dir) {
+            case .success(let found): entries = found
+            case .failure(let skip):
+                result.skipped.append(skip)
+                return
+            }
         }
         for entry in entries {
             if Task.isCancelled { return }
@@ -461,8 +466,7 @@ public struct ScreenCaptureScanner: CleanupScanner {
         // ~/Pictures omitted for the same least-privilege reason as LargeFileScanner.
         for root in ["Desktop", "Downloads", "Documents", "Movies"] {
             if Task.isCancelled { return result }
-            guard case .success(let entries) = FS.children(of: ctx.path(root)) else { continue }
-            for entry in entries {
+            for entry in ctx.rootChildren(ctx.path(root), into: &result) {
                 if Task.isCancelled { return result }
                 let name = (entry as NSString).lastPathComponent.lowercased()
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()),

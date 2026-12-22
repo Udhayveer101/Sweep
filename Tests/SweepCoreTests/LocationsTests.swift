@@ -33,4 +33,14 @@ struct LocationsTests {
         let invented = MetadataReader(spotlight: { _ in ["kMDItemLastUsedDate": recent] })
         #expect(await large(f, invented).items.map(\.risk) == [.review])
     }
+
+    @Test("A blocked folder is reported by both scanners")
+    func blocked() async throws {
+        let f = Fixture()
+        let desktop = f.dir("Desktop")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: desktop)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desktop) }
+        #expect(await large(f).unreadableRoots == [desktop])
+        #expect(await ScreenCaptureScanner().scan(f.context()).unreadableRoots == [desktop])
+    }
 }
