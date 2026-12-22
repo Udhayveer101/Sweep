@@ -16,6 +16,10 @@ final class ProtectionModel {
     var phase: ProtectionPhase?
     var examined: Int = 0
     var quarantined: [QuarantineEntry] = []
+    /// Quarantined items since moved to the Trash.
+    var removed: [QuarantineEntry] = []
+    /// Set when the quarantine record cannot be read.
+    var journalProblem: String?
     var xprotect: XProtectStatus?
     var definitions: DefinitionsVersion?
     /// Findings the user has selected to quarantine.
@@ -49,7 +53,13 @@ final class ProtectionModel {
     func load() async {
         xprotect = XProtectStatus.read()
         definitions = DefinitionsStore.load().version
+        await refreshQuarantine()
+    }
+
+    private func refreshQuarantine() async {
         quarantined = await quarantineStore.entries()
+        removed = await quarantineStore.removedEntries()
+        journalProblem = await quarantineStore.journalProblem()
     }
 
     /// Reads the browser extension inventory off the main actor: it walks several directories and
@@ -159,7 +169,7 @@ final class ProtectionModel {
             results.append(await quarantineStore.quarantine(finding, runningPIDs: running))
         }
         outcomes = results
-        quarantined = await quarantineStore.entries()
+        await refreshQuarantine()
 
         // Drop the ones that are now handled, keep the ones that were refused or failed so the
         // user can see what still needs attention.
@@ -173,16 +183,16 @@ final class ProtectionModel {
         defer { moving = false }
         let outcome = await quarantineStore.restore(entry)
         outcomes = [outcome]
-        quarantined = await quarantineStore.entries()
+        await refreshQuarantine()
         restorable.removeAll { $0.id == entry.id }
     }
 
-    func discard(_ entry: QuarantineEntry) async {
+    func moveToTrash(_ entry: QuarantineEntry) async {
         moving = true
         defer { moving = false }
-        let outcome = await quarantineStore.discard(entry)
+        let outcome = await quarantineStore.moveToTrash(entry)
         outcomes = [outcome]
-        quarantined = await quarantineStore.entries()
+        await refreshQuarantine()
         restorable.removeAll { $0.id == entry.id }
     }
 
