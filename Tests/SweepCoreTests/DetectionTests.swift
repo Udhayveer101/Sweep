@@ -153,3 +153,63 @@ struct SelfCheckTests {
         #expect(CodeSignatureInspector.selfProblem(at: f.root + "/Sweep.app") != nil)
     }
 }
+
+@Suite("Revocation and broken signatures")
+struct RevocationTests {
+
+    private func scan(_ name: String, _ signature: CodeSignature) async throws -> MalwareReport {
+        let f = Fixture(name)
+        f.file("tools/tool.sh", bytes: 10)
+        try FileManager.default.moveItem(atPath: f.root + "/tools/tool.sh", toPath: f.root + "/tools/tool")
+        try run("/bin/chmod", ["755", f.root + "/tools/tool"])
+        return try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root], scanSystemDomains: false, signature: { _ in signature }))
+    }
+
+    @Test("A revoked certificate is a finding of its own, for review only")
+    func revoked() async throws {
+        let report = try await scan("detect-revoked", fakeSignature(.revoked, cdhash: "r"))
+        let finding = try #require(report.threats.first)
+        #expect(finding.threat == .suspicious)
+        #expect(!finding.autoSelected)
+        #expect(finding.signals.first?.kind == .signatureRevoked)
+    }
+
+    @Test("A developer's broken signature is a finding; a strict-only failure is not")
+    func broken() async throws {
+        var signature = fakeSignature(.tampered, cdhash: "b", teamID: "TEAM")
+        #expect(try await scan("detect-strict", signature).threats.isEmpty)
+        signature.signatureBroken = true
+        let finding = try #require(try await scan("detect-broken", signature).threats.first)
+        #expect(finding.threat == .suspicious)
+        #expect(!finding.autoSelected)
+    }
+
+    @Test("Offline is unknown, never clean")
+    func offline() async throws {
+        #expect(CodeSignatureInspector.revocation(failure: -67635) == .unknown)
+        #expect(CodeSignatureInspector.revocation(failure: -67820) == .revoked)
+        #expect(CodeSignatureInspector.revocation(failure: -2_147_409_652) == .revoked)
+
+        var signature = fakeSignature(.developerID, cdhash: "d", teamID: "TEAM")
+        signature.revocationUnknown = true
+        let report = try await scan("detect-offline", signature)
+        #expect(report.threats.isEmpty)
+        #expect(report.coverage.revocationUnchecked == 1)
+        #expect(report.coverage.artifactsTrusted == 0)
+        #expect(!report.coverage.wasComplete)
+        #expect(!report.isTrulyClean)
+    }
+
+    @Test("Apple's own code stays Apple's, and a re-signed copy is ad-hoc with nothing to revoke")
+    func realSignatures() throws {
+        #expect(CodeSignatureInspector.inspect(path: "/bin/ls").status == .appleSystem)
+        let f = Fixture("detect-adhoc-copy")
+        let copy = f.dir("x") + "/tool"
+        try FileManager.default.copyItem(atPath: "/bin/ls", toPath: copy)
+        #expect(try run("/usr/bin/codesign", ["-f", "-s", "-", copy]) == 0)
+        let signature = CodeSignatureInspector.inspect(path: copy)
+        #expect(signature.status == .adHoc)
+        #expect(!signature.revocationUnknown && !signature.signatureBroken)
+    }
+}
