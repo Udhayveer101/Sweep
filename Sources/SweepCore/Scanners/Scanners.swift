@@ -405,23 +405,43 @@ public struct LargeFileScanner: CleanupScanner {
         return result
     }
 
+    /// Bundles, libraries and disks are one thing to the user: nothing inside is offered.
+    static func isOneObject(_ dir: String) -> Bool {
+        let ext = (dir as NSString).pathExtension.lowercased()
+        if ext.isEmpty { return false }
+        // Not every Mac has the app that declares these as packages.
+        if SafetyEngine.isMediaLibrary(dir) || SafetyEngine.isDataName(dir)
+            || ["git", "backupbundle", "backupdb"].contains(ext) { return true }
+        // A folder macOS cannot be asked about is left closed.
+        return (try? URL(fileURLWithPath: dir).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? true
+    }
+
     private func walk(_ dir: String, depth: Int, cutoff: Date, ctx: ScanContext, into result: inout CategoryResult) {
         guard depth < ctx.limits.maxDepth, !Task.isCancelled, !ctx.safety.blocksWalk(dir) else { return }
-        guard case .success(let entries) = FS.children(of: dir) else {
-            if case .failure(let skip) = FS.children(of: dir) { result.skipped.append(skip) }
-            return
+        let entries: [String]
+        if depth == 0 {
+            // A blocked search folder must never read as "Nothing found".
+            entries = ctx.rootChildren(dir, into: &result)
+        } else {
+            switch FS.children(of: dir) {
+            case .success(let found): entries = found
+            case .failure(let skip):
+                result.skipped.append(skip)
+                return
+            }
         }
         for entry in entries {
             if Task.isCancelled { return }
             guard !FS.isSymlink(entry), let m = FS.meta(entry) else { continue }
             if m.isDirectory {
-                // Bundles (.app, .photoslibrary, .rtfd) are single user-facing objects, not folders to walk.
-                if (entry as NSString).pathExtension.isEmpty {
+                if !Self.isOneObject(entry) {
                     walk(entry, depth: depth + 1, cutoff: cutoff, ctx: ctx, into: &result)
                 }
                 continue
             }
             guard m.bytes >= minimumBytes, m.modified < cutoff else { continue }
+            // An open date is only reported when it can be trusted, and can only take a file off the list.
+            if let opened = ctx.metadata.evidence(for: entry).lastUsed, opened >= cutoff { continue }
             if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
@@ -441,17 +461,34 @@ public struct ScreenCaptureScanner: CleanupScanner {
                            "simulator screenshot", "cleanshot"]
     static let extensions: Set<String> = ["png", "jpg", "jpeg", "mov", "mp4", "heic"]
 
+    /// The `location` set for screenshots, when it is a folder inside home.
+    static func captureFolder(_ ctx: ScanContext) -> String? {
+        let plist = ctx.path("Library/Preferences/com.apple.screencapture.plist")
+        guard let data = FileManager.default.contents(atPath: plist),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              var folder = dict["location"] as? String else { return nil }
+        if folder.hasPrefix("~/") { folder = ctx.home + folder.dropFirst() }
+        guard folder.hasPrefix("/") else { return nil }
+        folder = FS.lexical(folder)
+        return FS.isDescendant(folder, of: ctx.home) && !ctx.safety.blocksWalk(folder) ? folder : nil
+    }
+
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
-        // ~/Pictures omitted for the same least-privilege reason as LargeFileScanner.
-        for root in ["Desktop", "Downloads", "Documents", "Movies"] {
+        // ~/Pictures omitted for the same least-privilege reason as LargeFileScanner, unless the
+        // user saves captures there.
+        var roots = ["Desktop", "Downloads", "Documents", "Movies"].map(ctx.path)
+        if let chosen = Self.captureFolder(ctx), !roots.contains(chosen) { roots.append(chosen) }
+        for root in roots {
             if Task.isCancelled { return result }
-            guard case .success(let entries) = FS.children(of: ctx.path(root)) else { continue }
-            for entry in entries {
+            for entry in ctx.rootChildren(root, into: &result) {
                 if Task.isCancelled { return result }
                 let name = (entry as NSString).lastPathComponent.lowercased()
+                // The name still counts: Spotlight may not have indexed the file, and records nothing
+                // of the kind for recordings.
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()),
-                      Self.prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+                      Self.prefixes.contains(where: { name.hasPrefix($0) })
+                        || ctx.metadata.isScreenCapture(entry) else { continue }
                 if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }

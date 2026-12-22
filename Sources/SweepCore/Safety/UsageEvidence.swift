@@ -209,6 +209,11 @@ public struct MetadataReader: Sendable {
         return MDItemCopyAttributes(item, names) as? [String: Any]
     }
 
+    /// True when Spotlight recorded that macOS itself captured this, whatever language named it.
+    func isScreenCapture(_ path: String) -> Bool {
+        spotlight(path)?["kMDItemIsScreenCapture"] as? Bool == true
+    }
+
     /// `com.apple.lastuseddate#PS`: seconds then nanoseconds, two little-endian 64-bit integers.
     static func lastUsedAttribute(of path: String) -> Date? {
         guard let data = FS.attribute("com.apple.lastuseddate#PS", of: path), data.count == 16 else { return nil }
