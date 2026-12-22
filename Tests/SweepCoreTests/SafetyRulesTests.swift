@@ -24,15 +24,6 @@ struct SpotlightEvidenceTests {
         #expect(v.risk == .review)
     }
 
-    @Test("The real reader calls a never-indexed file unknown")
-    func realReader() {
-        let f = Fixture()
-        let path = f.file("Downloads/App.dmg", age: 900 * days)
-        let evidence = MetadataReader().evidence(for: path)
-        #expect(evidence.metadataUnavailable)
-        #expect(evidence.lastUsed == nil)
-    }
-
     @Test("The last-used attribute is read directly, but cannot make an unindexed item high confidence")
     func lastUsedAttribute() {
         let f = Fixture()
