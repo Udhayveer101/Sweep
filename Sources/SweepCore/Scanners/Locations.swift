@@ -47,24 +47,30 @@ extension CategoryResult {
         unreadableRoots += other.unreadableRoots
         hiddenCount += other.hiddenCount
         hiddenBytes += other.hiddenBytes
+        leftOut += other.leftOut
     }
 }
 
 extension ScanContext {
     func offerForReview(_ path: String, category: SweepCategory, name: String, why: String,
                         owner: String? = nil, attribution: Attribution = .pathConvention,
+                        notes: [Rationale] = [], unlessHolding: (@Sendable (String) -> Bool)? = nil,
                         into result: inout CategoryResult) {
         var capped = limits
         capped.maxSeconds = 3
+        // What must not be inside is only ruled out by seeing all of it.
+        if unlessHolding != nil { capped.maxDepth = 64 }
         guard FS.exists(path),
               let item = makeItem(path: path, category: category, displayName: name, attribution: attribution,
-                                  owningBundleID: owner, limits: capped, into: &result)
+                                  owningBundleID: owner, limits: capped, unlessHolding: unlessHolding, into: &result)
         else { return }
         // The executor refuses a tree that was only partly measured, so do not offer it.
         let partial = item.measured?.incomplete == .timedOut || item.measured?.incomplete == .tooManyFiles
-        result.items.append(partial
+            || (unlessHolding != nil && item.measured?.incomplete != nil)
+        let row = partial
             ? item.shownOnly("Too big to measure in full, so the size is a minimum. Clear it with the tool that made it. \(why)")
-            : item.forReview(why))
+            : item.forReview(why)
+        result.items.append(row.with(risk: row.risk, rationale: notes + row.rationale, autoSelected: false))
     }
 
     /// True when the app, or one an extension belongs to, is open.
@@ -86,7 +92,14 @@ extension CacheScanner {
             let identity = ContainerMetadata.owningBundleID(ofContainerAt: entry) ?? name
             guard !name.hasPrefix("."), !isApples(name), !isApples(identity),
                   InstalledApps.looksLikeBundleID(identity),
-                  ctx.installed.owner(of: identity) == .installed, !ctx.isRunning(identity) else { continue }
+                  ctx.installed.owner(of: identity) == .installed else { continue }
+            if ctx.isRunning(identity) {
+                let cache = entry + "/Data/Library/Caches"
+                if FS.exists(cache) {
+                    ctx.withhold(cache, .inUse, app: ctx.runningName(identity), into: &result)
+                }
+                continue
+            }
             ctx.offerForReview(entry + "/Data/Library/Caches", category: category, name: "\(identity) cache",
                                why: "A cache inside this app's container. Sweep has not checked that the app rebuilds it.",
                                owner: identity, attribution: .exactBundleID, into: &result)
@@ -97,7 +110,7 @@ extension CacheScanner {
     /// installed Electron app by the app's own names.
     func electronCaches(_ ctx: ScanContext, into result: inout CategoryResult) {
         var owners: [String: [String]] = [:]
-        var open = Set<String>()
+        var open: [String: String] = [:]
         for app in ctx.installed.appPaths
         where FS.exists(app + "/Contents/Frameworks/Electron Framework.framework") {
             guard let data = FileManager.default.contents(atPath: app + "/Contents/Info.plist"),
@@ -108,14 +121,20 @@ extension CacheScanner {
             let running = ctx.isRunning(id) || ctx.runningApps.bundlePaths.contains { FS.normalize($0) == FS.normalize(app) }
             for name in Set(names.compactMap { $0?.lowercased() }) {
                 owners[name, default: []].append(id)
-                if running { open.insert(name) }
+                if running { open[name] = id }
             }
         }
         guard !owners.isEmpty else { return }
         for entry in ctx.rootChildren(ctx.path("Library/Application Support"), into: &result) {
             if Task.isCancelled { return }
             let folder = (entry as NSString).lastPathComponent
-            guard let id = owners[folder.lowercased()]?.first, !open.contains(folder.lowercased()) else { continue }
+            guard let id = owners[folder.lowercased()]?.first else { continue }
+            if let running = open[folder.lowercased()] {
+                for cache in Self.electronCaches where FS.exists(entry + "/" + cache) {
+                    ctx.withhold(entry + "/" + cache, .inUse, app: ctx.runningName(running), into: &result)
+                }
+                continue
+            }
             for cache in Self.electronCaches {
                 ctx.offerForReview(entry + "/" + cache, category: category, name: "\(folder): \(cache)",
                                    why: "A cache inside this app's profile. Sweep has not checked that the app rebuilds it.",
@@ -327,11 +346,43 @@ extension LargeFileScanner {
 }
 
 extension CacheScanner {
-    /// Office shares one cache between its apps, inside a container Sweep does not clean.
+    /// Office shares one cache between its apps. Offered unticked, and only while all are closed.
     func officeSharedCache(_ ctx: ScanContext, into result: inout CategoryResult) {
-        ctx.showOnly(ctx.path("Library/Group Containers/UBF8T346G9.Office/Library/Caches"), category: category,
-                     name: "Microsoft Office shared cache",
-                     how: "Office's own cache. Remove it in Finder with every Office app closed.", into: &result)
+        let name = "Microsoft Office shared cache"
+        for rule in GroupContainerRule.officeCaches {
+            let path = ctx.path("Library/Group Containers/\(rule.group)/\(rule.subfolder)")
+            guard FS.exists(path) else { continue }
+            if let running = rule.ownerBundleIDs.sorted().first(where: ctx.runningApps.bundleIDs.contains) {
+                ctx.withhold(path, .inUse, app: ctx.runningName(running), into: &result)
+            } else if let item = ctx.ruledCache(path, rule: rule, name: name) {
+                result.items.append(item)
+            } else {
+                // Not readable or not safe to move: say it is there and leave it to the user.
+                ctx.showOnly(path, category: category, name: name,
+                             how: "Office's own cache. Remove it in Finder with every Office app closed.",
+                             into: &result)
+            }
+        }
+    }
+}
+
+extension ScanContext {
+    /// A review row for a folder a Group Containers rule allows, or nil unless all of it was seen.
+    func ruledCache(_ path: String, rule: GroupContainerRule, name: String) -> Item? {
+        guard let meta = FS.meta(path), meta.isDirectory, mayOffer(meta),
+              safety.groupContainerEligibility(of: path, allowList: [rule], runningApps: runningApps) == nil
+        else { return nil }
+        let walk = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: .userCaches))
+        guard walk.bytes > 0, walk.incomplete == nil, walk.protectedInside == nil,
+              walk.skipped.isEmpty, !walk.containsLocked else { return nil }
+        let evidence = metadata.evidence(for: path, treeModified: walk.newestModification, isRunning: false)
+        let why = Rationale(rule: "Your call",
+                            detail: "Office's own cache, which its apps build again. Quit them all first.")
+        return Item(category: .userCaches, path: path, displayName: name, bytes: walk.bytes,
+                    modified: walk.newestModification, fileCount: max(walk.fileCount, 1), risk: .review,
+                    confidence: evidence.confidence(for: .userCaches), evidence: evidence,
+                    rationale: [why] + evidence.statements(now: now, category: .userCaches),
+                    autoSelected: false, measured: Item.Measurement(walk))
     }
 }
 

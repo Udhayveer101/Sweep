@@ -165,7 +165,7 @@ struct LocationsTests {
         #expect(await later(InstallerScanner(), f.context(now: future)).map(\.risk) == [.safe, .safe])
     }
 
-    @Test("Chat media and the Office cache are shown with a size, cannot be ticked, and are not removed")
+    @Test("Chat media is shown with a size, cannot be ticked, and is not removed")
     func showOnly() async {
         let f = Fixture()
         let media = [
@@ -173,12 +173,9 @@ struct LocationsTests {
             "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/stable/account-1/postbox/media/a",
         ]
         media.forEach { f.file($0) }
-        f.file("Library/Group Containers/UBF8T346G9.Office/Library/Caches/a")
         let chat = await later(LargeFileScanner(), f.context(now: future))
         #expect(Set(chat.map(\.displayName)) == ["WhatsApp media", "Telegram media"])
-        let office = await later(CacheScanner(), f.context(now: future))
-        #expect(office.map(\.category) == [.userCaches])
-        for item in chat + office {
+        for item in chat {
             #expect(item.displayOnly == true && item.risk == .unknown && !item.isSelectable && !item.autoSelected)
             #expect(item.bytes > 0)
         }

@@ -13,6 +13,7 @@ extension ScanContext {
                   owningBundleID: String? = nil,
                   doubt: String? = nil,
                   limits walkLimits: FS.WalkLimits? = nil,
+                  unlessHolding: (@Sendable (String) -> Bool)? = nil,
                   into result: inout CategoryResult) -> Item? {
         guard let meta = FS.meta(path) else {
             result.skipped.append(SkipRecord(path: path, reason: .vanished))
@@ -22,14 +23,20 @@ extension ScanContext {
             result.skipped.append(SkipRecord(path: path, reason: .symlink))
             return nil
         }
-        // Before measuring, so a protected folder is never opened.
-        if safety.pathRefusal(of: path, runningApps: runningApps) != nil { return nil }
-        if !mayOffer(meta) {
-            hide(path, into: &result)
+        // Before the walk for the verdict, so a refused folder is only ever sized.
+        if let refusal = safety.pathRefusal(of: path, runningApps: runningApps) {
+            withhold(path, refusal, app: refusal == .inUse ? runningName(in: path) : nil, into: &result)
             return nil
         }
-        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: safety.contentsWatch(for: category))
+        if !mayOffer(meta) {
+            hide(path, .notYours, into: &result)
+            return nil
+        }
+        var watch = safety.contentsWatch(for: category)
+        if let unlessHolding { watch.isUserDataName = unlessHolding }
+        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: watch)
         result.skipped.append(contentsOf: agg.skipped)
+        if unlessHolding != nil && agg.userDataInside != nil { return nil }
         guard agg.bytes > 0 else { return nil }
 
         // Reuse the newest modification date the size walk already computed rather than
@@ -42,7 +49,10 @@ extension ScanContext {
         let verdict = safety.classify(
             path: path, category: category, evidence: evidence, bytes: agg.bytes,
             attribution: attribution, now: now, runningApps: runningApps, contents: agg, doubt: doubt)
-        guard verdict.risk != .protected else { return nil }
+        guard verdict.risk != .protected else {
+            withhold(path, .containsProtected, bytes: agg.bytes, into: &result)
+            return nil
+        }
 
         return Item(category: category,
                     path: path,
@@ -63,15 +73,47 @@ extension ScanContext {
     /// Another user's files, and what System Integrity Protection guards, could not be removed.
     func mayOffer(_ meta: FS.Meta) -> Bool { meta.owner == userID && !meta.isRestricted }
 
-    /// Counts something Sweep will not offer, for the one collapsed line on screen.
-    func hide(_ path: String, into result: inout CategoryResult) {
-        // Before measuring, so a protected folder is never opened.
-        guard !FS.isSymlink(path), safety.pathRefusal(of: path) == nil else { return }
-        let walk = FS.aggregate(path, limits: limits, watch: safety.contentsWatch)
-        // Something that could not be read is still counted, at whatever size was seen.
-        guard walk.bytes > 0 || walk.truncated else { return }
-        result.hiddenCount += 1
-        result.hiddenBytes += walk.bytes
+    /// Something never offered whoever is running: Apple's own, or not the user's to remove.
+    func hide(_ path: String, _ why: SafetyEngine.Refusal = .appleSoftware, into result: inout CategoryResult) {
+        let refusal = safety.pathRefusal(of: path, runningApps: runningApps)
+        // Quitting an app would not get it offered, so "in use" is not the reason to give.
+        withhold(path, refusal == nil || refusal == .inUse ? why : refusal!, into: &result)
+    }
+
+    /// Records why something is not offered. A refused folder is only sized, briefly: nothing in
+    /// it is read. Links and paths that are gone are neither protected nor in use.
+    func withhold(_ path: String, _ reason: SafetyEngine.Refusal, app: String? = nil, bytes: Int64? = nil,
+                  into result: inout CategoryResult) {
+        switch reason {
+        case .containsSymlink, .notFound, .isHomeRoot, .outsideHome, .changed: return
+        default: break
+        }
+        guard !FS.isSymlink(path) else { return }
+        var size = bytes ?? 0
+        if bytes == nil {
+            var capped = limits
+            capped.maxSeconds = 1
+            let walk = FS.aggregate(path, limits: capped, watch: safety.contentsWatch)
+            // Something that could not be read is still counted, at whatever size was seen.
+            guard walk.bytes > 0 || walk.truncated else { return }
+            size = walk.bytes
+        }
+        let left = LeftOut(path: path, bytes: size, reason: reason, app: app)
+        result.leftOut.append(left)
+        if left.isProtected {
+            result.hiddenCount += 1
+            result.hiddenBytes += size
+        }
+    }
+
+    /// The open app's name, or its identifier when no running bundle says.
+    func runningName(_ bundleID: String) -> String {
+        let bundle = runningApps.bundlePaths.first { InstalledApps.bundleID(atAppPath: $0) == bundleID }
+        return bundle.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? bundleID
+    }
+
+    private func runningName(in path: String) -> String? {
+        path.split(separator: "/").map(String.init).last(where: runningApps.bundleIDs.contains).map(runningName)
     }
 
     /// Lists a scanner root, recording an unreadable root distinctly from an empty one.
@@ -183,6 +225,11 @@ public struct TrashScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        // iCloud Drive keeps Trash of its own. Shown only: emptying it reaches every device.
+        for (folder, name) in [(".Trash", "iCloud Trash"), ("com~apple~CloudDocs/.Trash", "iCloud Drive Trash")] {
+            ctx.showOnly(ctx.path("Library/Mobile Documents/" + folder), category: category, name: name,
+                         how: "Empty it from Recently Deleted in the Files app or on iCloud.com.", into: &result)
+        }
         return result
     }
 }
@@ -217,6 +264,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         // Side by side with the list below: both are long walks over different folders.
         async let more = reviewOnly(ctx)
+        async let projects = projectFolders(ctx)
         var result = CategoryResult(category: category)
         for loc in Self.locations {
             if Task.isCancelled { return result }
@@ -241,6 +289,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
             }
         }
         result.add(await more)
+        result.add(await projects)
         return result
     }
 }
@@ -442,7 +491,11 @@ public struct LargeFileScanner: CleanupScanner {
     }
 
     private func walk(_ dir: String, depth: Int, cutoff: Date, ctx: ScanContext, into result: inout CategoryResult) {
-        guard depth < ctx.limits.maxDepth, !Task.isCancelled, !ctx.safety.blocksWalk(dir) else { return }
+        guard depth < ctx.limits.maxDepth, !Task.isCancelled else { return }
+        if depth == 0, ctx.safety.blocksWalk(dir) {
+            if let refusal = ctx.safety.pathRefusal(of: dir) { ctx.withhold(dir, refusal, into: &result) }
+            return
+        }
         let entries: [String]
         if depth == 0 {
             // A blocked search folder must never read as "Nothing found".
@@ -459,6 +512,10 @@ public struct LargeFileScanner: CleanupScanner {
             if Task.isCancelled { return }
             guard !FS.isSymlink(entry), let m = FS.meta(entry) else { continue }
             if m.isDirectory {
+                if ctx.safety.blocksWalk(entry) {
+                    if let refusal = ctx.safety.pathRefusal(of: entry) { ctx.withhold(entry, refusal, into: &result) }
+                    continue
+                }
                 // A media or project library is offered whole, and nothing inside it is looked for.
                 if SafetyEngine.isMediaLibrary(entry) {
                     if let item = ctx.makeItem(path: entry, category: category, into: &result),

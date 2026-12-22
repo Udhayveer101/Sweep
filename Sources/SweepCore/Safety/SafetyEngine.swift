@@ -89,6 +89,13 @@ public struct GroupContainerRule: Sendable, Hashable {
         self.ownerBundleIDs = ownerBundleIDs
     }
 
+    /// The only Group Containers folder Sweep cleans. Fixed here, never read from anywhere.
+    public static let officeCaches = [GroupContainerRule(
+        group: "UBF8T346G9.Office", subfolder: "Library/Caches",
+        ownerBundleIDs: ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint",
+                         "com.microsoft.Outlook", "com.microsoft.onenote.mac",
+                         "com.microsoft.OneDrive", "com.microsoft.OneDrive-mac"])]
+
     /// Apple's containers stay closed, and a rule must name a real subfolder and its owners.
     var isUsable: Bool {
         !group.isEmpty && !group.contains("/") && !group.lowercased().contains("com.apple")
@@ -280,6 +287,7 @@ public struct SafetyEngine: Sendable {
         case notSynced = "Not a single file that syncs through iCloud."
         case cloudTrash = "In iCloud Drive's Trash. Empty it from Recently Deleted in Finder."
         case notAllowListed = "Not one of the cache folders Sweep knows how to clean."
+        case notYours = "Belongs to another user, or macOS guards it, so it could not be removed."
     }
 
     // MARK: - Narrow exceptions
@@ -364,7 +372,20 @@ public struct SafetyEngine: Sendable {
         if rules.isEmpty { return .notAllowListed }
         if rules.contains(where: { !$0.ownerBundleIDs.isDisjoint(with: runningApps.bundleIDs) }) { return .inUse }
         return pathRefusal(of: path, runningApps: runningApps, lifting: "Library/Group Containers")
-            ?? contentsRefusal(of: path)
+            ?? contentsRefusal(of: path) ?? linkRefusal(of: path)
+    }
+
+    /// Another app's container is left alone if anything in it is a link.
+    private func linkRefusal(of path: String) -> Refusal? {
+        // A single file has nothing inside, and `pathRefusal` has already refused a link.
+        guard FS.meta(path)?.isDirectory == true else { return nil }
+        var unread = false
+        guard let inside = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.isSymbolicLinkKey], options: [],
+            errorHandler: { _, _ in unread = true; return false })
+        else { return .notFullyChecked }
+        for case let url as URL in inside where FS.isSymlink(url.path) { return .containsSymlink }
+        return unread ? .notFullyChecked : nil
     }
 
     /// True when the item, or a folder it sits in, syncs through iCloud. Removing it removes it
@@ -408,6 +429,9 @@ public struct SafetyEngine: Sendable {
         }
         return watch
     }
+
+    /// A leftover bigger than this is looked at before it goes.
+    static let leftoverReviewBytes: Int64 = 500_000_000
 
     static let dataExtensions: Set<String> = [
         "sqlite", "sqlite3", "sqlitedb", "db", "realm", "ldb", "kdbx", "wallet",
@@ -587,6 +611,9 @@ public struct SafetyEngine: Sendable {
             holds.append(Rationale(
                 rule: "Holds your data",
                 detail: "There is a database, virtual disk or wallet here. Reinstalling the app would not bring it back."))
+        }
+        if category == .appLeftovers && bytes > Self.leftoverReviewBytes {
+            holds.append(Rationale(rule: "Large leftover", detail: "Over 500 MB, so look before removing it."))
         }
         if isProfileCache(path) {
             holds.append(Rationale(rule: "Inside an app profile", detail: "Quit the app before removing this."))

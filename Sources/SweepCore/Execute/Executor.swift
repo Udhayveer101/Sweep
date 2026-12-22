@@ -70,8 +70,17 @@ public struct CleanupExecutor: Sendable {
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
     func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
         // Not `eligibility`: it walks the folder too, and the walk below refuses all it would.
-        let refused = if let gate { gate(item, runningApps) }
-            else { safety.pathRefusal(of: item.path, runningApps: runningApps) }
+        // The two exceptions never meet: the uninstaller's gate decides alone when it is set.
+        let refused: SafetyEngine.Refusal?
+        if let gate {
+            refused = gate(item, runningApps)
+        } else {
+            // The one Group Containers folder with a rule of its own; every other path is judged as ever.
+            let ruled = safety.groupContainerEligibility(
+                of: item.path, allowList: GroupContainerRule.officeCaches, runningApps: runningApps)
+            refused = ruled == .notAllowListed
+                ? safety.pathRefusal(of: item.path, runningApps: runningApps) : ruled
+        }
         if let refusal = refused {
             return .blocked(refusal.rawValue,
                             inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
