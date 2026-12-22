@@ -76,6 +76,8 @@ public struct Settings: Codable, Sendable, Equatable {
     /// feeds are reported as not configured rather than silently skipped, and the scanner
     /// still runs every layer that needs no network at all.
     public var threatFeedAuthKey: String?
+    /// What the user chose to trust. Ignore it while the settings still await confirmation.
+    public var trustRules: [TrustRule]?
 
     public init() {}
 
@@ -96,6 +98,8 @@ public struct Settings: Codable, Sendable, Equatable {
         threatFeedAuthKey = try container.decodeIfPresent(String.self, forKey: .threatFeedAuthKey)
         protectionEnabled = try container.decodeIfPresent(Bool.self, forKey: .protectionEnabled)
             ?? defaults.protectionEnabled
+        // A malformed rule must not cost the protected list.
+        trustRules = try? container.decodeIfPresent([TrustRule].self, forKey: .trustRules)
     }
 
     // MARK: Persistence
@@ -177,6 +181,9 @@ public struct Settings: Codable, Sendable, Equatable {
         let changed = copies.contains { $0.seal == .wrong }
         // Ages decide what gets ticked, so an edited file does not get to choose them.
         if verified == nil, changed { settings.policy = SafetyPolicy() }
+        // What spares code is believed only from a copy whose signature verifies: edited, stripped
+        // of its signature or uncheckable, it is dropped, and confirming cannot sign it.
+        if verified == nil { settings.dropExceptions() }
         var seen = Set<String>()
         settings.protectedPaths = readable.flatMap(\.protectedPaths).filter { seen.insert($0).inserted }
 
@@ -216,11 +223,16 @@ public struct Settings: Codable, Sendable, Equatable {
     /// beside the new one rather than deleted, so nothing in it is lost.
     @discardableResult
     public func replaceUnreadable(at url: URL, integrity: Integrity? = .app) -> Bool {
-        if let current = Self.read(url, integrity), current.settings == nil || current.seal == .wrong {
+        if let current = Self.read(url, integrity), current.settings == nil || current.seal == .wrong
+            || (current.seal != .verified && current.settings?.hasExceptions == true) {
             guard FileSafekeeping.moveAside(url) else { return false }
         }
         return write(to: url, integrity: integrity)
     }
+
+    private var hasExceptions: Bool { trustRules?.isEmpty == false }
+
+    private mutating func dropExceptions() { trustRules = nil }
 
     private func write(to url: URL, integrity: Integrity?) -> Bool {
         guard let data = try? JSONEncoder.sweep.encode(self) else { return false }
