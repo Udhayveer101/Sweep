@@ -31,7 +31,8 @@ reason. The headline figure counts only what verification confirmed left its pla
 
 No elevation, ever. Sweep cleans only inside your home folder; a few system locations are read and
 shown, never removed. Uninstalling an app, or quarantining something the malware check found, both
-of which you confirm, can reach further, such as an app in Applications. It installs no privileged helper, launch agent or daemon.
+of which you confirm, can reach further, such as an app in Applications. It installs no privileged
+helper, launch agent or daemon.
 
 Your files, their names and their paths stay on your Mac. The cleanup history is stored locally
 and is readable only by you.
@@ -71,7 +72,7 @@ interface of its own, so Sweep reports its version and rule count.
 
 Matching happens on your Mac, against the XProtect rules macOS ships and whatever is in Sweep's
 definitions folder. **Update Definitions** fetches hash and certificate lists from abuse.ch, which
-require an access key that Sweep has no field for yet, so it reports them as needing one. Your
+need a free access key from abuse.ch. Enter it in Settings; without one Sweep says they need it. Your
 files, their names and their paths are not sent anywhere. To check that a signature or notarization
 has not been revoked, Apple is asked about the signed program's certificate and code hash.
 
