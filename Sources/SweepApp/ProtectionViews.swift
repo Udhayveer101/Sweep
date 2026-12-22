@@ -407,6 +407,14 @@ struct FindingRow: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            // Said before the button is pressed, since quarantining can reach these too.
+            if let others = finding.otherPersistence, !others.isEmpty {
+                Text("Also run at startup by: \(others.map(\.configPath).joined(separator: ", "))")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 12) {
                 Button(isExpanded ? "Hide evidence" : "Show evidence") {
                     expanded = isExpanded ? nil : finding.id
