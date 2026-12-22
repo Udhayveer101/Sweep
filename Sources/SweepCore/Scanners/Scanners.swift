@@ -54,6 +54,16 @@ extension ScanContext {
                     measured: Item.Measurement(agg))
     }
 
+    /// Counts something Sweep will not offer, for the one collapsed line on screen.
+    func hide(_ path: String, into result: inout CategoryResult) {
+        // Before measuring, so a protected folder is never opened.
+        guard !FS.isSymlink(path), safety.pathRefusal(of: path) == nil else { return }
+        let bytes = FS.aggregate(path, limits: limits, watch: safety.contentsWatch).bytes
+        guard bytes > 0 else { return }
+        result.hiddenCount += 1
+        result.hiddenBytes += bytes
+    }
+
     /// Lists a scanner root, recording an unreadable root distinctly from an empty one.
     func rootChildren(_ path: String, into result: inout CategoryResult) -> [String] {
         switch FS.children(of: path) {
@@ -77,6 +87,23 @@ let developerOwnedCacheNames: Set<String> = [
     "CocoaPods", "org.swift.swiftpm", "Homebrew", "com.apple.dt.Xcode", "node-gyp", "Yarn", "pip",
 ]
 
+/// Plain-named folders that belong to macOS itself. Lowercased.
+let appleFolderNames: Set<String> = Set([
+    "AccessibilityUIServer", "AddressBook", "Animoji", "App Store", "Apple", "appplaceholdersyncd",
+    "AskPermission", "Automator", "CallHistoryDB", "CallHistoryTransactions", "CampoUIInternal",
+    "CloudDocs", "CloudKit", "contactsd", "ControlCenter", "DifferentialPrivacy", "DiskImages", "Dock",
+    "FaceTime", "FamilyCircle", "familycircled", "FamilySettings", "FileProvider", "GeoServices",
+    "homeenergyd", "icdd", "iCloud", "icloudmailagent", "identityservicesd", "IDSN",
+    "iLifeMediaBrowser", "Instruments", "IntelligenceFlow", "Knowledge", "locationaccessstored",
+    "Music", "networkserviceproxy", "PassKit", "privatecloudcomputed", "Spotlight", "stickersd", "tipsd",
+].map { $0.lowercased() })
+
+/// Apple's own, including shared containers like `group.com.apple.notes`.
+func isApples(_ name: String) -> Bool {
+    let lower = name.lowercased()
+    return ".\(lower)".contains(".com.apple.") || appleFolderNames.contains(lower)
+}
+
 // MARK: - Caches
 
 public struct CacheScanner: CleanupScanner {
@@ -89,6 +116,11 @@ public struct CacheScanner: CleanupScanner {
             if Task.isCancelled { return result }
             let name = (entry as NSString).lastPathComponent
             if developerOwnedCacheNames.contains(name) { continue }
+            // Background services never show as running apps, so their caches are not offered.
+            if isApples(name) {
+                ctx.hide(entry, into: &result)
+                continue
+            }
             let match = ctx.installed.attribute(folderName: name)
             if let item = ctx.makeItem(path: entry, category: category,
                                        attribution: match.attribution,
@@ -231,7 +263,7 @@ public struct LeftoverScanner: CleanupScanner {
 
     /// Vendor prefixes that belong to the OS itself or to frameworks with no user-visible app.
     /// Reporting these as "leftovers" would be a false positive with real consequences.
-    static let systemPrefixes = ["com.apple.", "com.microsoft.autoupdate", "CrashReporter", "MobileSync"]
+    static let systemPrefixes = ["com.microsoft.autoupdate", "CrashReporter", "MobileSync"]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
@@ -252,7 +284,9 @@ public struct LeftoverScanner: CleanupScanner {
                 // identifier that actually owns it, which survives renames and UUID-named folders.
                 let declared = ContainerMetadata.owningBundleID(ofContainerAt: entry)
                 let identity = declared ?? folderName
-                guard !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) }) else { continue }
+                guard !isApples(identity), !isApples(folderName),
+                      !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) })
+                else { continue }
                 guard let match = orphanMatch(identity: identity, folderName: folderName,
                                               declared: declared != nil, installed: ctx.installed)
                 else { continue }
@@ -286,10 +320,19 @@ public struct LeftoverScanner: CleanupScanner {
         guard owner != .installed else { return nil }
         let doubt = installed.doubt
             ?? (owner == .unsure ? "Something from the same maker may still use it." : nil)
+            ?? (Self.looksLikeService(identity) || Self.looksLikeService(folderName)
+                    ? "This looks like a background service, which has no app to find." : nil)
         if InstalledApps.looksLikeBundleID(identity) {
-            return (.exactBundleID, identity, doubt)
+            // Only a container that names its owner is proof of whose it was.
+            return (declared ? .exactBundleID : .pathConvention, identity, doubt)
         }
         return (.nameHeuristic, nil, doubt)
+    }
+
+    /// `contactsd`, `com.vendor.updateagent`: a lowercase name ending like a daemon's.
+    static func looksLikeService(_ name: String) -> Bool {
+        let leaf = String(name.split(separator: ".").last ?? "")
+        return leaf == leaf.lowercased() && (leaf.hasSuffix("d") || leaf.hasSuffix("agent"))
     }
 }
 

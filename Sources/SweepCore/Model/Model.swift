@@ -205,6 +205,9 @@ public struct CategoryResult: Sendable, Identifiable {
     /// unreadable root, "no items" means "Sweep could not look", which must never be shown to
     /// the user as "nothing found".
     public var unreadableRoots: [String]
+    /// Found but deliberately not offered: Apple's own caches, and files that are not the user's.
+    public var hiddenCount = 0
+    public var hiddenBytes: Int64 = 0
 
     public init(category: SweepCategory, items: [Item] = [], skipped: [SkipRecord] = [],
                 failure: ScanFailure? = nil, unreadableRoots: [String] = []) {
@@ -267,6 +270,8 @@ public struct ScanReport: Sendable {
         self.limitedByPermissions = limitedByPermissions
     }
 
+    public var hiddenCount: Int { categories.reduce(0) { $0 + $1.hiddenCount } }
+    public var hiddenBytes: Int64 { categories.reduce(0) { $0 + $1.hiddenBytes } }
     public var allItems: [Item] { categories.flatMap(\.items) }
     public var totalBytes: Int64 { categories.reduce(0) { $0 + $1.totalBytes } }
     public var recommendedBytes: Int64 { categories.reduce(0) { $0 + $1.selectedBytes } }

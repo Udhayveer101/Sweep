@@ -143,3 +143,48 @@ struct AppCatalogTests {
         #expect(!count.onMain)
     }
 }
+
+@Suite("Weak matches and Apple data")
+struct WeakMatchTests {
+    /// Everything can be checked, so only the rule under test holds an item back.
+    private let clear = InstalledApps(bundleIDs: ["org.keeper.Keep"], names: ["keep"], lookup: lookup())
+
+    @Test("A name nothing declares is never safe, however much it looks like an identifier")
+    func undeclaredNames() async {
+        let f = Fixture()
+        f.file("Library/Application Support/com.gone.Tool/x.bin", bytes: 5_000_000)
+        f.ageTree("Library/Application Support", age: 400 * days)
+        let items = await f.leftovers(clear)
+        #expect(items.first?.risk == .review)
+        #expect(items.first?.attribution == .pathConvention)
+    }
+
+    @Test("macOS folders are never listed, and daemon-like names are never safe")
+    func appleAndDaemons() async {
+        let f = Fixture()
+        for name in ["AddressBook", "CloudDocs", "contactsd", "App Store", "group.com.apple.notes"] {
+            f.file("Library/Application Support/\(name)/x.bin", bytes: 5_000_000)
+        }
+        f.ageTree("Library/Application Support", age: 400 * days)
+        f.oldContainer("com.gone.helperd", owner: "com.gone.helperd")
+        f.oldContainer("com.gone.updateagent", owner: "com.gone.updateagent")
+        let items = await f.leftovers(clear)
+        #expect(items.map(\.displayName).sorted() == ["com.gone.helperd", "com.gone.updateagent"])
+        #expect(items.allSatisfy { $0.risk == .review })
+    }
+
+    @Test("Apple's caches are hidden and counted, and Xcode's still shows")
+    func appleCaches() async throws {
+        let f = Fixture()
+        for name in ["com.apple.bird", "CloudKit", "com.apple.dt.Xcode", "com.other.app"] {
+            f.file("Library/Caches/\(name)/blob.bin", bytes: 3_000_000)
+        }
+        f.ageTree("Library/Caches", age: 90 * days)
+        let report = try await ScanOrchestrator().scan(context: f.context())
+        let names = report.allItems.map { ($0.path as NSString).lastPathComponent }
+        #expect(!names.contains("com.apple.bird") && !names.contains("CloudKit"))
+        #expect(names.contains("com.other.app"))
+        #expect(report.hiddenCount == 2)
+        #expect(report.hiddenBytes >= 6_000_000)
+    }
+}

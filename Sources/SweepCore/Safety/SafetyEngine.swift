@@ -596,9 +596,9 @@ public struct SafetyEngine: Sendable {
                                "Could not determine which app this belonged to, so Sweep will not act on it.")
             }
             rationale.insert(Rationale(rule: "Attribution", detail: attributionDetail(attribution)), at: 0)
-            if attribution == .nameHeuristic {
+            if attribution != .exactBundleID {
                 return verdict(.review, "Weak match",
-                               "Matched by folder name only. That is too weak to select a deletion for you.")
+                               "Nothing says for certain which app this belonged to, so Sweep does not select it.")
             }
             if ageDays < threshold {
                 return verdict(.review, "Recently written",
