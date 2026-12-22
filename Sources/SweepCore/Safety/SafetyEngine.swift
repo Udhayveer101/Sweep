@@ -566,7 +566,7 @@ public struct SafetyEngine: Sendable {
                                    detail: "Spotlight has nothing on this folder, so Sweep cannot tell that nothing uses it."))
         }
         if isSynced(path) {
-            holds.append(Rationale(rule: "Synced with iCloud", detail: "Deleting it removes it on all devices."))
+            holds.append(Rationale(rule: Rationale.syncedRule, detail: "Deleting it removes it on all devices."))
         }
         // A walk never tests the name of its own root.
         let data = contents?.userDataInside

@@ -221,4 +221,27 @@ struct LocationsTests {
         #expect(report.outcomes.allSatisfy { $0.status == .skipped })
         #expect(shown.allSatisfy { FS.exists($0.path) })
     }
+
+    @Test("What iCloud syncs is for review and says so; what has not uploaded is not offered")
+    func synced() async {
+        let f = Fixture()
+        f.markDownloaded(f.file("Desktop/App.dmg"))
+        f.file("Desktop/Screenshot 1.png")
+        f.file("Documents/big.bin", age: 400 * days)
+        f.file("Documents/uploading.bin", age: 400 * days)
+        let cloud: @Sendable (String) -> CloudState? = { path in
+            if path.hasSuffix("uploading.bin") { return CloudState(isUploaded: false) }
+            return path.hasSuffix("/Desktop") || path.hasSuffix("/Documents") ? CloudState() : nil
+        }
+        let ctx = ScanContext(home: f.root, safety: SafetyEngine(home: f.root, cloudState: cloud),
+                              installed: InstalledApps(bundleIDs: ["com.example.keep"], names: []),
+                              now: future, metadata: Fixture.indexed)
+        var items: [Item] = []
+        for scanner: any CleanupScanner in [InstallerScanner(), ScreenCaptureScanner(),
+                                            LargeFileScanner(minimumBytes: 1_000_000)] {
+            items += await later(scanner, ctx)
+        }
+        #expect(Set(items.map(\.displayName)) == ["App.dmg", "Screenshot 1.png", "big.bin"])
+        #expect(items.allSatisfy { $0.risk == .review && !$0.autoSelected && $0.removesEverywhere })
+    }
 }
