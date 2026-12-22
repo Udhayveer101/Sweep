@@ -116,7 +116,7 @@ struct ProtectionStatusRow: View {
     private func detail(_ report: MalwareReport, _ protection: ProtectionModel) -> String {
         var parts = ["\(report.coverage.artifactsExamined) program(s) checked"]
         if !report.coverage.unreadable.isEmpty {
-            parts.append("\(report.coverage.unreadable.count) location(s) unreadable")
+            parts.append("\(report.coverage.unreadable.count) location(s) not checked")
         }
         if let definitions = protection.definitions {
             parts.append(definitions.isStale() ? "definitions out of date" : "definitions current")
@@ -182,7 +182,7 @@ struct ProtectionSummary: View {
         var text = parts.joined(separator: "; ") + "."
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
-            text += " \(report.coverage.unreadable.count) location(s) could not be read, so those were not checked."
+            text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
         }
         if report.cancelled { text += " The scan was stopped early, so this is a partial result." }
         return text

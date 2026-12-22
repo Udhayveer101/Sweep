@@ -386,3 +386,31 @@ struct QuarantineStartupTests {
         #expect(FS.exists(helper) && FS.exists(item.configPath))
     }
 }
+
+@Suite("Protection: cloud-only files")
+struct ProtectionCloudTests {
+
+    @Test("A file, a bundle or a startup program in iCloud only is reported as not checked")
+    func cloudOnly() async throws {
+        let f = Fixture("q-cloud")
+        let script = f.file("x/cloud.sh", bytes: 16)
+        let inside = f.file("x/Bad.plugin/Contents/cloud.sh", bytes: 16)
+        let program = f.file("programs/tool.sh", bytes: 16)
+        let plist = f.dir("Library/LaunchAgents") + "/a.plist"
+        try PropertyListSerialization.data(fromPropertyList: ["Label": "a", "Program": program],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: plist))
+        let hashes = Set([script, inside, program].compactMap { SHA256Digest.hex(ofFileAt: $0) })
+        let context = ProtectionContext(home: f.root, roots: [f.root + "/x"],
+                                        definitions: DefinitionsStore(malwareHashes: hashes),
+                                        scanSystemDomains: false,
+                                        isCloudOnly: { $0.hasSuffix("cloud.sh") || $0 == program })
+        let report = try await MalwareScanner().scan(context: context)
+
+        #expect(report.findings.filter(\.threat.isThreat).isEmpty)
+        #expect(report.coverage.artifactsExamined == 0)
+        #expect(Set(report.coverage.unreadable.filter { $0.reason == .cloudOnly }.map(\.path))
+                == [script, f.root + "/x/Bad.plugin", program])
+        #expect(!report.isTrulyClean)
+    }
+}
