@@ -163,3 +163,16 @@ struct SystemProtectionTests {
         #expect(verdict.level == .warning && verdict.headline == "This check flagged 2 item(s)")
     }
 }
+
+@Suite("Advice after a hit")
+struct AfterAHitTests {
+    @Test("The advice stays once the finding has been quarantined")
+    func stays() {
+        #expect(!ProtectionVerdict.advisesAfterAHit(flagged: 0, held: 0))
+        #expect(ProtectionVerdict.advisesAfterAHit(flagged: 1, held: 0))
+        #expect(ProtectionVerdict.advisesAfterAHit(flagged: 0, held: 1))
+        for step in ["another device", "sign out other sessions", "crypto wallets"] {
+            #expect(ProtectionVerdict.afterAHit.contains(step))
+        }
+    }
+}

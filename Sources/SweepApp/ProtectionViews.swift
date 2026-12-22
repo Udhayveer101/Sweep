@@ -4,6 +4,10 @@ import SweepCore
 // MARK: - Verdict
 
 extension ProtectionModel {
+    var advisesAfterAHit: Bool {
+        ProtectionVerdict.advisesAfterAHit(flagged: threatPaths.count, held: quarantined.count + removed.count)
+    }
+
     func verdict(for report: MalwareReport) -> ProtectionVerdict {
         ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
                                 xprotect: xprotect, selfProblem: selfProblem != nil,
@@ -183,6 +187,11 @@ struct ProtectionSummary: View {
                 ForEach(verdict.weaknesses.filter { $0 != verdict.headline }, id: \.self) { weakness in
                     Text(weakness).font(.callout).foregroundStyle(.orange)
                 }
+                if protection.advisesAfterAHit {
+                    Text(ProtectionVerdict.afterAHit)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !verdict.unchecked.isEmpty {
                     Text("Could not check: \(verdict.unchecked.joined(separator: ", ")).")
                         .font(.callout)
@@ -352,6 +361,11 @@ struct ProtectionDetailView: View {
                         ForEach(ProtectionVerdict.systemLines(model.protection.system,
                                                               xprotect: model.protection.xprotect),
                                 id: \.self) { Text($0).font(.callout) }
+                    }
+                }
+                if model.protection.advisesAfterAHit {
+                    Section("What to do now") {
+                        Text(ProtectionVerdict.afterAHit).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if !model.protection.threats.isEmpty {
