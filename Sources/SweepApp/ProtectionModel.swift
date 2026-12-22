@@ -34,6 +34,8 @@ final class ProtectionModel {
     /// Files of Sweep's own that failed their signature, in words for the screen.
     var tamperWarnings: [String] = []
     var xprotect: XProtectStatus?
+    /// Gatekeeper and SIP, asked again for every check.
+    private(set) var system: SystemProtection?
     var definitions: DefinitionsVersion?
     /// Findings the user has selected to quarantine.
     var selection: Set<UUID> = []
@@ -128,6 +130,7 @@ final class ProtectionModel {
         var rulesLoaded: Bool
         var problems: [String]
         var xprotect: XProtectStatus
+        var system: SystemProtection
     }
 
     private func perform(_ id: Int) async {
@@ -146,12 +149,14 @@ final class ProtectionModel {
                                            quarantined: held),
                 rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty,
                 problems: engine.failedSets.map { "\($0.name): \($0.reason)" },
-                xprotect: blocked)
+                xprotect: blocked,
+                system: SystemProtection.check())
         }.value
         guard !Task.isCancelled, run.id == id else { return }
         definitions = prepared.context.definitions.version
         ruleSetProblems = prepared.problems
         xprotect = prepared.xprotect
+        system = prepared.system
 
         await loadBrowserExtensions()
 

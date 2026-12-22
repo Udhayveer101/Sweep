@@ -87,6 +87,9 @@ public struct ItemSelection: Sendable, Equatable {
     public private(set) var bytes: Int64 = 0
     /// Ticked items that sit in the Trash, which cleaning deletes for good.
     public private(set) var trashCount = 0
+    /// Ticked items that iCloud also holds, by name, for the confirmation.
+    private var synced: [UUID: String] = [:]
+    public var syncedNames: [String] { synced.values.sorted() }
 
     public init() {}
     public init(_ items: some Sequence<Item>) {
@@ -109,6 +112,7 @@ public struct ItemSelection: Sendable, Equatable {
         }
         bytes += Int64(sign) * item.bytes
         if item.category == .trash { trashCount += sign }
+        if item.removesEverywhere { synced[item.id] = selected ? item.displayName : nil }
     }
 }
 
@@ -138,9 +142,13 @@ public enum IconChoice: Sendable, Equatable {
 public struct PreviewPolicy: Sendable {
     private let excluded: [String]
     private let device: Int32?
+    /// Injected in tests: a cloud-only file cannot be made on a test disk.
+    private let meta: @Sendable (String) -> FS.Meta?
 
     /// `sweepData` holds quarantined files, so nothing inside it is opened.
-    public init(home: String = NSHomeDirectory(), excluded: [String], sweepData: String? = nil) {
+    public init(home: String = NSHomeDirectory(), excluded: [String], sweepData: String? = nil,
+                meta: @escaping @Sendable (String) -> FS.Meta? = { FS.meta($0) }) {
+        self.meta = meta
         self.excluded = (excluded + [sweepData ?? HistoryStore.defaultDirectory.path]).map { FS.normalize($0) }
         device = FS.meta(FS.normalize(home))?.deviceID
     }
@@ -148,7 +156,7 @@ public struct PreviewPolicy: Sendable {
     public func allows(_ path: String, risk: Risk = .safe) -> Bool {
         guard risk != .protected, risk != .unknown,
               !["dmg", "pkg", "mpkg", "iso"].contains((path as NSString).pathExtension.lowercased()),
-              let meta = FS.meta(path), !meta.isDirectory, !meta.isSymlink, !meta.isCloudOnly,
+              let meta = meta(path), !meta.isDirectory, !meta.isSymlink, !meta.isCloudOnly,
               meta.deviceID == device, access(path, R_OK) == 0
         else { return false }
         let resolved = FS.normalize(path)

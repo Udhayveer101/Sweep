@@ -253,19 +253,51 @@ struct ScanningView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let category = model.expandedCategory, model.scanProgress.result(for: category) != nil {
+            opened(category)
+        } else {
+            progress
+        }
+    }
+
+    /// A finished category, to look at while the others are still being scanned.
+    private func opened(_ category: SweepCategory) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("Back to Scan") { model.expandedCategory = nil }
+                    .keyboardShortcut(.cancelAction)
+                ProgressView().controlSize(.small)
+                Text("Still scanning, so this list can change. You can choose what to clean when the scan finishes.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Cancel Scan", role: .cancel) { model.cancelScan() }
+            }
+            .padding(12)
+            Divider()
+            ItemList(category: category)
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 20) {
             Spacer()
             ProgressView()
                 .controlSize(.large)
             Text("Looking through your home folder…")
                 .font(.title3)
-            Text("Nothing is deleted during a scan.")
+            Text("Nothing is deleted during a scan. Open a finished category to look through it.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(SweepCategory.allCases, id: \.self) { category in
-                    ScanningRow(category: category)
+                    Button { model.expandedCategory = category } label: {
+                        ScanningRow(category: category).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.scanProgress.result(for: category) == nil)
                 }
             }
             .frame(width: 360)
@@ -325,6 +357,7 @@ struct ScanningRow: View {
                 Text(summary(result))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }
         .font(.callout)
@@ -333,7 +366,8 @@ struct ScanningRow: View {
 
     private func summary(_ result: CategoryResult) -> String {
         if result.failure != nil { return "not scanned" }
-        let found = result.items.isEmpty ? "" : "\(result.items.count) · \(Format.bytes(result.totalBytes))"
+        let counted = result.removableCount == 0 ? "" : "\(result.removableCount) · \(Format.bytes(result.totalBytes))"
+        let found = [counted, result.shownOnlyNote ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
         guard !result.readInFull else { return found.isEmpty ? "nothing found" : found }
         return found.isEmpty ? "could not check" : found + ", partly checked"
     }
@@ -391,22 +425,12 @@ struct ResultsView: View {
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(confirmMessage)
+            Text(model.selection.confirmMessage)
         }
     }
 
     private var confirmTitle: String {
         "Clean \(model.selection.count) item(s), \(Format.bytes(model.selectedBytes))?"
-    }
-
-    private var confirmMessage: String {
-        let others = model.selection.count - trashCount
-        // The part that cannot be undone comes first.
-        let permanent = trashCount > 0
-            ? "\(trashCount) item(s) already in the Trash will be deleted for good. This cannot be undone. " : ""
-        let recoverable = others > 0
-            ? "\(trashCount > 0 ? "The other \(others) item(s) go" : "Everything goes") to the Trash. You can put it back on the next screen, or recover it from the Trash until you empty it." : ""
-        return permanent + recoverable
     }
 
     private var trashCount: Int { model.selection.trashCount }
@@ -523,9 +547,14 @@ struct CategoryRow: View {
             }
             Spacer()
             // A blocked category has no honest number to show, so it shows none.
-            Text(!result.readInFull && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
-                .font(.body.monospacedDigit())
-                .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(!result.readInFull && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
+                if let note = result.shownOnlyNote {
+                    Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -540,7 +569,8 @@ struct CategoryRow: View {
     }
 
     private var selectionHelp: String {
-        switch model.selectionState(for: result.category) {
+        if !result.items.contains(where: \.isSelectable) { return "nothing here can be selected" }
+        return switch model.selectionState(for: result.category) {
         case true: "everything selected, click to clear"
         case false: "nothing selected, click to select all"
         default: "partly selected, click to clear"
@@ -552,7 +582,9 @@ struct CategoryRow: View {
         if result.wasBlocked && result.items.isEmpty { return "Blocked by macOS" }
         if result.items.isEmpty { return result.readInFull ? "Nothing found" : "Could not check all of it" }
         let selected = result.items.filter { model.selection.contains($0.id) }.count
-        return "\(selected) of \(result.items.count) selected" + (result.readInFull ? "" : ", some not checked")
+        let unread = result.readInFull ? "" : ", some not checked"
+        if result.removableCount == 0 { return "Shown only" + unread }
+        return "\(selected) of \(result.removableCount) selected" + unread
     }
 }
 
@@ -565,10 +597,16 @@ struct ItemList: View {
     @State private var order = ItemOrder.suggested
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// While the scan runs the list comes from its progress and is for looking at only.
+    private var result: CategoryResult? {
+        model.phase == .scanning ? model.scanProgress.result(for: category) : model.result(for: category)
+    }
+    private var items: [Item] { result?.items ?? [] }
+
     var body: some View {
         HStack(spacing: 0) {
             column
-            if let item = model.items(in: category).first(where: { $0.id == inspected }) {
+            if let item = items.first(where: { $0.id == inspected }) {
                 Divider()
                 ItemInspector(item: item) { inspected = nil }
                     .frame(width: 270)
@@ -580,7 +618,7 @@ struct ItemList: View {
 
     @ViewBuilder private var column: some View {
         @Bindable var model = model
-        let result = model.result(for: category)
+        let result = result
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(category.title).font(.title.weight(.semibold))
@@ -608,7 +646,7 @@ struct ItemList: View {
 
             Divider()
 
-            if model.items(in: category).isEmpty {
+            if items.isEmpty {
                 if result?.wasBlocked == true {
                     BlockedRootNotice(roots: result?.unreadableRoots ?? [])
                 } else if result?.failure != nil {
@@ -622,7 +660,7 @@ struct ItemList: View {
                                            description: Text("Sweep checked this category and found nothing."))
                 }
             } else {
-                let all = model.items(in: category)
+                let all = items
                 let shown = order.arrange(all, search: search)
                 HStack(spacing: 8) {
                     TextField("Search this list", text: $search)
@@ -651,7 +689,7 @@ struct ItemList: View {
                 .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: order)
                 .listStyle(.inset)
                 .onKeyPress(.space) {
-                    guard let item = model.items(in: category).first(where: { $0.id == highlighted })
+                    guard let item = items.first(where: { $0.id == highlighted })
                     else { return .ignored }
                     model.quickLook(item)
                     return .handled
@@ -716,12 +754,17 @@ struct ItemRow: View {
         let flagged = model.isFlagged(item)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
-                                         set: { _ in model.toggle(item) }))
-                    .labelsHidden()
-                    .disabled(!item.isSelectable)
-                    .help(item.isSelectable ? "" : "Sweep could not tell what this belongs to, so it will not remove it.")
-                    .accessibilityLabel("Select \(item.displayName)")
+                if item.displayOnly == true || model.phase != .results {
+                    // Nothing to tick: Sweep never removes these, or the scan is not finished.
+                    Color.clear.frame(width: 14, height: 14).accessibilityHidden(true)
+                } else {
+                    Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
+                                             set: { _ in model.toggle(item) }))
+                        .labelsHidden()
+                        .disabled(!item.isSelectable)
+                        .help(item.isSelectable ? "" : "Sweep could not tell what this belongs to, so it will not remove it.")
+                        .accessibilityLabel("Select \(item.displayName)")
+                }
 
                 // The picture answers "which app or file is this?" before any text is read.
                 Group {
@@ -755,9 +798,21 @@ struct ItemRow: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let help = item.shownOnlyHelp {
+                        Text("Shown only. " + help)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if item.removesEverywhere {
+                        Text(Item.everywhereNote)
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 12)
-                if item.risk != .safe { RiskBadge(risk: item.risk) }
+                if item.risk != .safe && item.displayOnly != true { RiskBadge(risk: item.risk) }
                 Text(Format.bytes(item.bytes))
                     .font(.body.monospacedDigit())
                     .frame(minWidth: 72, alignment: .trailing)
@@ -765,8 +820,9 @@ struct ItemRow: View {
                     Image(systemName: isInspected ? "info.circle.fill" : "info.circle").imageScale(.large)
                 }
                 .buttonStyle(.borderless)
-                .help("Why Sweep suggests this")
-                .accessibilityLabel("Why Sweep suggests \(item.displayName)")
+                .help(item.displayOnly == true ? "Details" : "Why Sweep suggests this")
+                .accessibilityLabel(item.displayOnly == true
+                    ? "Details for \(item.displayName)" : "Why Sweep suggests \(item.displayName)")
             }
         }
         .padding(.vertical, 4)
@@ -803,7 +859,8 @@ struct ItemInspector: View {
                 }
                 Text("\(item.fileCount) file(s) · \(Format.bytes(item.bytes))")
                     .font(.callout).foregroundStyle(.secondary)
-                ConfidenceRow(confidence: item.confidence)
+                // Confidence is about a suggestion to remove, which a shown-only row is not.
+                if item.displayOnly != true { ConfidenceRow(confidence: item.confidence) }
                 ForEach(item.rationale, id: \.self) { reason in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(reason.rule).font(.callout.bold())

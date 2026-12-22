@@ -69,6 +69,45 @@ extension CategoryResult {
     }
 }
 
+extension CategoryResult {
+    /// Rows Sweep could clean. Shown-only rows are never counted among them.
+    public var removableCount: Int { items.count { $0.displayOnly != true } }
+    public var shownOnlyBytes: Int64 { items.reduce(0) { $0 + ($1.displayOnly == true ? $1.bytes : 0) } }
+
+    /// "+ 2 GB shown only", or nil. Without it a total could read zero above large rows.
+    public var shownOnlyNote: String? {
+        items.contains { $0.displayOnly == true } ? "+ \(Format.bytes(shownOnlyBytes)) shown only" : nil
+    }
+}
+
+extension Item {
+    /// Said on a row, and again before cleaning, for anything iCloud also holds.
+    public static let everywhereNote = "Synced with iCloud: removes it on every device."
+
+    /// How to remove a shown-only row in the app that owns it.
+    public var shownOnlyHelp: String? { displayOnly == true ? rationale.first?.detail : nil }
+}
+
+extension ItemSelection {
+    /// What the clean confirmation says. What cannot be undone comes first.
+    public var confirmMessage: String {
+        var text = ""
+        if trashCount > 0 {
+            text += "\(trashCount) item(s) already in the Trash will be deleted for good. This cannot be undone. "
+        }
+        if !syncedNames.isEmpty {
+            let named = syncedNames.prefix(3).joined(separator: ", ")
+                + (syncedNames.count > 3 ? " and \(syncedNames.count - 3) more" : "")
+            text += "\(syncedNames.count) item(s) synced with iCloud (\(named)): cleaning removes it on every device. "
+        }
+        let others = count - trashCount
+        if others > 0 {
+            text += "\(trashCount > 0 ? "The other \(others) item(s) go" : "Everything goes") to the Trash. You can put it back on the next screen, or recover it from the Trash until you empty it."
+        }
+        return text
+    }
+}
+
 extension Array where Element == CleanupReport {
     /// Every cleanup added together.
     public var sizePhrase: String {

@@ -1,6 +1,34 @@
 import SwiftUI
 import SweepCore
 
+// MARK: - Verdict
+
+extension ProtectionModel {
+    func verdict(for report: MalwareReport) -> ProtectionVerdict {
+        ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
+                                xprotect: xprotect, selfProblem: selfProblem != nil,
+                                rulesFailed: !ruleSetProblems.isEmpty)
+    }
+}
+
+extension ProtectionVerdict.Level {
+    var symbol: String {
+        switch self {
+        case .warning: "exclamationmark.shield.fill"
+        case .partial: "shield.lefthalf.filled"
+        case .clean: "checkmark.shield"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .warning: .orange
+        case .partial: .secondary
+        case .clean: .green
+        }
+    }
+}
+
 // MARK: - Threat banner
 
 /// Shown above the cleanup results when the protection scan found something.
@@ -74,13 +102,14 @@ struct ProtectionStatusRow: View {
     var body: some View {
         let protection = model.protection
         if let report = protection.report {
+            let verdict = protection.verdict(for: report)
             HStack(spacing: 8) {
-                Image(systemName: icon(report))
-                    .foregroundStyle(tint(report))
+                Image(systemName: verdict.level.symbol)
+                    .foregroundStyle(verdict.level.tint)
                     .accessibilityHidden(true)
-                Text(headline(report))
+                Text(verdict.headline)
                     .font(.callout)
-                Text(detail(report, protection))
+                Text(detail(report, protection, verdict))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -97,25 +126,14 @@ struct ProtectionStatusRow: View {
         }
     }
 
-    private func icon(_ report: MalwareReport) -> String {
-        if !report.threats.isEmpty || model.protection.selfProblem != nil { return "exclamationmark.shield.fill" }
-        return report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled"
-    }
-
-    private func tint(_ report: MalwareReport) -> Color {
-        if !report.threats.isEmpty || model.protection.selfProblem != nil { return .orange }
-        return report.isTrulyClean ? .green : .secondary
-    }
-
-    private func headline(_ report: MalwareReport) -> String {
-        if model.protection.selfProblem != nil { return "Sweep itself needs checking" }
-        return report.threats.isEmpty
-            ? "No known threats found"
-            : "\(report.threats.count) item(s) worth reviewing"
-    }
-
-    private func detail(_ report: MalwareReport, _ protection: ProtectionModel) -> String {
-        var parts = ["\(report.coverage.artifactsExamined) program(s) checked"]
+    private func detail(_ report: MalwareReport, _ protection: ProtectionModel,
+                        _ verdict: ProtectionVerdict) -> String {
+        // Weaknesses first: the line is cut off at the end when it is too long.
+        var parts = verdict.weaknesses.filter { $0 != verdict.headline }
+        if !verdict.unchecked.isEmpty {
+            parts.append("could not check: " + verdict.unchecked.joined(separator: ", "))
+        }
+        parts.append("\(report.coverage.artifactsExamined) program(s) checked")
         if !report.coverage.unreadable.isEmpty {
             parts.append("\(report.coverage.unreadable.count) location(s) not checked")
         }
@@ -154,12 +172,27 @@ struct ProtectionSummary: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                let verdict = protection.verdict(for: report)
                 HStack(spacing: 6) {
-                    Image(systemName: report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled")
-                        .foregroundStyle(report.isTrulyClean ? .green : .secondary)
+                    Image(systemName: verdict.level.symbol)
+                        .foregroundStyle(verdict.level.tint)
                         .accessibilityHidden(true)
-                    Text("No known threats found")
+                    Text(verdict.headline)
                         .font(.headline)
+                }
+                ForEach(verdict.weaknesses.filter { $0 != verdict.headline }, id: \.self) { weakness in
+                    Text(weakness).font(.callout).foregroundStyle(.orange)
+                }
+                if ProtectionVerdict.advisesAfterAHit(flagged: protection.threatPaths.count) {
+                    Text(ProtectionVerdict.afterAHit)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !verdict.unchecked.isEmpty {
+                    Text("Could not check: \(verdict.unchecked.joined(separator: ", ")).")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(coverage(report))
                     .font(.callout)
@@ -174,10 +207,9 @@ struct ProtectionSummary: View {
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
-                if let xprotect = protection.xprotect {
-                    Text("macOS protection: \(xprotect.summary)")
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
+                ForEach(ProtectionVerdict.systemLines(protection.system, xprotect: protection.xprotect),
+                        id: \.self) { line in
+                    Text(line).font(.callout).foregroundStyle(.tertiary)
                 }
             }
             .padding(14)
@@ -307,6 +339,32 @@ struct ProtectionDetailView: View {
             Divider()
 
             List {
+                if let report = model.protection.report {
+                    let verdict = model.protection.verdict(for: report)
+                    if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
+                        Section("Before you trust this result") {
+                            ForEach(verdict.weaknesses, id: \.self) { weakness in
+                                Label(weakness, systemImage: "exclamationmark.shield")
+                                    .foregroundStyle(.orange)
+                            }
+                            ForEach(verdict.unchecked, id: \.self) { name in
+                                Label("Could not check \(name)", systemImage: "questionmark.circle")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    Section("Apple's protection") {
+                        ForEach(ProtectionVerdict.systemLines(model.protection.system,
+                                                              xprotect: model.protection.xprotect),
+                                id: \.self) { Text($0).font(.callout) }
+                    }
+                }
+                if ProtectionVerdict.advisesAfterAHit(flagged: model.protection.threatPaths.count,
+                                                      quarantined: model.protection.quarantined.count) {
+                    Section("What to do now") {
+                        Text(ProtectionVerdict.afterAHit).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if !model.protection.threats.isEmpty {
                     Section("Found") {
                         ForEach(model.protection.threats) { finding in
