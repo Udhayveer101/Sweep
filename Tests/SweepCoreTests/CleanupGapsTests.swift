@@ -78,3 +78,29 @@ struct CleanTimeRefusalTests {
         #expect(FS.exists(file))
     }
 }
+
+@Suite("Cleanup wording")
+struct CleanupWordingTests {
+
+    private func report(moved: Int64, freed: Int64, upTo: Bool = false) -> CleanupReport {
+        CleanupReport(started: Date(), finished: Date(), outcomes: [], verifiedBytesFreed: freed,
+                      cancelled: false, bytesMovedToTrash: moved, sizeIsUpperBound: upTo)
+    }
+
+    @Test("Moved to Trash is never called freed")
+    func moved() {
+        let size = Format.bytes(2_100_000_000)
+        #expect(report(moved: 2_100_000_000, freed: 0).sizeSentence
+            == "\(size) moved to Trash. Empty the Trash to free it.")
+    }
+
+    @Test("Up to, both kinds, nothing, and totals")
+    func variants() {
+        let one = Format.bytes(1_000_000), two = Format.bytes(2_000_000)
+        #expect(report(moved: 0, freed: 1_000_000, upTo: true).sizeSentence == "Up to \(one) freed.")
+        #expect(report(moved: 2_000_000, freed: 1_000_000).sizePhrase == "\(one) freed, \(two) moved to Trash")
+        #expect(report(moved: 0, freed: 0).sizePhrase == "Nothing freed")
+        #expect([report(moved: 1_000_000, freed: 0), report(moved: 1_000_000, freed: 0, upTo: true)].sizePhrase
+            == "Up to \(two) moved to Trash")
+    }
+}

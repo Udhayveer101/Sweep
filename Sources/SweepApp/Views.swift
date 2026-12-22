@@ -162,8 +162,7 @@ struct HistoryStrip: View {
 
     var body: some View {
         if let last = model.history.first {
-            let total = model.history.reduce(0) { $0 + $1.verifiedBytesFreed }
-            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(Format.bytes(last.verifiedBytesFreed)) freed. \(Format.bytes(total)) in total.",
+            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(last.sizePhrase). All cleanups: \(model.history.sizePhrase).",
                   systemImage: "clock.arrow.circlepath")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -730,8 +729,8 @@ struct DoneView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(report.cancelled ? "Cleanup stopped" : "Cleanup finished")
                 .font(.title2)
-            // The headline number is what verification confirmed is gone, not what was attempted.
-            Text("\(Format.bytes(report.verifiedBytesFreed)) freed, confirmed by re-checking each item after removal.")
+            // Only what a re-check confirmed had left its place is counted.
+            Text(report.sizeSentence)
                 .foregroundStyle(.secondary)
             if !report.problems.isEmpty {
                 Text("\(report.problems.count) item(s) were left alone. Each one is listed below with the reason.")
@@ -931,7 +930,7 @@ struct HistoryView: View {
                     ForEach(model.history) { report in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.finished.formatted(date: .abbreviated, time: .shortened))
-                            Text("\(Format.bytes(report.verifiedBytesFreed)) freed · \(report.succeeded.count) removed · \(report.problems.count) left alone")
+                            Text("\(report.sizePhrase) · \(report.succeeded.count) removed · \(report.problems.count) left alone")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
