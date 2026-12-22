@@ -7,9 +7,12 @@ public struct CleanupExecutor: Sendable {
     let disposal: Disposal
     /// Longest the look through one item may take. Running out skips the item.
     var recheckSeconds: TimeInterval = 30
+    /// What is in use right now. The public initialiser asks the system; tests inject.
+    var processes: @Sendable () -> ProcessSnapshot = { ProcessSnapshot(processes: []) }
 
     public init(safety: SafetyEngine) {
         self.init(safety: safety, disposal: .system)
+        processes = { ProcessSnapshot.current() }
     }
 
     /// Tests inject a disposal so a fixture never lands in the real Trash.
@@ -44,14 +47,15 @@ public struct CleanupExecutor: Sendable {
     /// The outcome of looking at an item again, immediately before it is touched.
     enum Check {
         case ready(FS.Aggregate)
-        case blocked(String)
+        case blocked(String, inUseBy: String? = nil)
     }
 
     /// Re-checks everything that could have changed between the scan and now.
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
     func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
         if let refusal = safety.eligibility(of: item.path, runningApps: runningApps) {
-            return .blocked(refusal.rawValue)
+            return .blocked(refusal.rawValue,
+                            inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
         }
         guard FS.exists(item.path) else { return .blocked(SafetyEngine.Refusal.notFound.rawValue) }
         if FS.isSymlink(item.path) { return .blocked(SafetyEngine.Refusal.containsSymlink.rawValue) }
@@ -109,6 +113,7 @@ public struct CleanupExecutor: Sendable {
         var outcomes: [ItemOutcome] = []
         var verified: Int64 = 0
         var cancelled = false
+        var snapshot: (value: ProcessSnapshot, taken: Date)?
 
         for (index, item) in items.enumerated() {
             if Task.isCancelled { cancelled = true; break }
@@ -121,10 +126,24 @@ public struct CleanupExecutor: Sendable {
                     reason: "Sweep does not delete items classified as \(item.risk.rawValue)."))
                 continue
             }
-            if case .blocked(let reason) = revalidate(item, runningApps: runningApps) {
+            var check = revalidate(item, runningApps: runningApps)
+            if case .ready = check {
+                // Refreshed as the run goes on: something may have opened a file since it began.
+                if snapshot.map({ -$0.taken.timeIntervalSinceNow > 1 }) ?? true {
+                    snapshot = (processes(), Date())
+                }
+                switch snapshot?.value.use(of: item, runningApps: runningApps) ?? .free {
+                case .free: break
+                case .inUse(let who):
+                    check = .blocked("In use by \(who), so it was left alone.", inUseBy: who)
+                case .unknown(let who):
+                    check = .blocked("Sweep could not check whether \(who) is using it, so it was left alone.")
+                }
+            }
+            if case .blocked(let reason, let inUseBy) = check {
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
-                    bytes: item.bytes, status: .skipped, reason: reason))
+                    bytes: item.bytes, status: .skipped, reason: reason, inUseBy: inUseBy))
                 continue
             }
 

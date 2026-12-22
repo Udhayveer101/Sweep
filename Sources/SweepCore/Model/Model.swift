@@ -304,6 +304,9 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
     public let reason: String?
     /// Where the item now lives in the Trash, when recoverable.
     public let trashPath: String?
+    /// Set when the item was left alone because something is using it: a bundle identifier or
+    /// process name, for "Quit X to clean this".
+    public let inUseBy: String?
 
     public var categoryTitle: String { category?.title ?? "Other" }
 
@@ -316,10 +319,11 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         status = try c.decode(Status.self, forKey: .status)
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         trashPath = try c.decodeIfPresent(String.self, forKey: .trashPath)
+        inUseBy = try c.decodeIfPresent(String.self, forKey: .inUseBy)
     }
 
     public init(path: String, displayName: String, category: SweepCategory?, bytes: Int64,
-                status: Status, reason: String? = nil, trashPath: String? = nil) {
+                status: Status, reason: String? = nil, trashPath: String? = nil, inUseBy: String? = nil) {
         self.path = path
         self.displayName = displayName
         self.category = category
@@ -327,6 +331,7 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         self.status = status
         self.reason = reason
         self.trashPath = trashPath
+        self.inUseBy = inUseBy
     }
 }
 

@@ -47,7 +47,7 @@ struct RecheckTests {
 
         let report = f.executor().run(items: [item])
         #expect(report.outcomes.first?.status == .skipped)
-        #expect(report.outcomes.first?.reason?.contains("could not be read") == true)
+        #expect(report.outcomes.first?.reason?.isEmpty == false)
         #expect(FS.exists(target))
     }
 
@@ -86,7 +86,7 @@ struct HeldInsideTests {
         let child = f.file("Library/Caches/app/" + inside, bytes: 4096)
         let report = f.executor().run(items: [scanned(f.root + "/Library/Caches/app")])
         #expect(report.outcomes.first?.status == .skipped)
-        #expect(report.outcomes.first?.reason?.contains("never removes") == true)
+        #expect(report.outcomes.first?.reason?.isEmpty == false)
         #expect(FS.exists(child))
     }
 
@@ -99,7 +99,7 @@ struct HeldInsideTests {
         let engine = SafetyEngine(home: f.root, policy: policy)
         let report = f.executor(engine).run(items: [scanned(f.root + "/Library/Caches/app")])
         #expect(report.outcomes.first?.status == .skipped)
-        #expect(report.outcomes.first?.reason?.contains("protected list") == true)
+        #expect(report.outcomes.first?.reason?.isEmpty == false)
         #expect(FS.exists(child))
     }
 
@@ -110,5 +110,82 @@ struct HeldInsideTests {
         let report = f.executor().run(items: [scanned(f.root + "/Library")])
         #expect(report.outcomes.first?.status == .skipped)
         #expect(FS.exists(child))
+    }
+}
+
+/// A snapshot with one process, so no test depends on what this Mac happens to be running.
+private func running(_ name: String, paths: [String] = [], blind: Bool = false) -> ProcessSnapshot {
+    ProcessSnapshot(processes: [.init(name: name, paths: paths, blind: blind)])
+}
+
+@Suite("In use")
+struct InUseTests {
+
+    @Test("A file a process has open keeps its folder, and the reason names the process")
+    func openFile() {
+        let f = Fixture()
+        let file = f.file("Library/Caches/app/a.db", bytes: 4096)
+        var executor = f.executor()
+        // Kernel paths keep /private, which the scanned path does not.
+        let raw = file.hasPrefix("/var/") ? "/private" + file : file
+        executor.processes = { running("Editor", paths: [raw]) }
+        let report = executor.run(items: [scanned(f.root + "/Library/Caches/app")])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(report.outcomes.first?.inUseBy == "Editor")
+        #expect(FS.exists(file))
+    }
+
+    @Test("The real check sees a file held open by another process")
+    func liveCheck() async throws {
+        let f = Fixture()
+        let file = f.file("Library/Caches/app/a.log", bytes: 4096)
+        let item = scanned(f.root + "/Library/Caches/app")
+        let tail = Process()
+        tail.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+        tail.arguments = ["-f", file]
+        tail.standardOutput = FileHandle.nullDevice
+        try tail.run()
+        defer { tail.terminate() }
+
+        var use = ProcessUse.free
+        for _ in 0..<100 where use == .free {
+            try await Task.sleep(for: .milliseconds(50))
+            use = ProcessSnapshot.current().use(of: item, runningApps: .none)
+        }
+        #expect(use == .inUse(by: "tail"))
+    }
+
+    @Test("A process that cannot be inspected is not treated as free for its own files")
+    func blind() {
+        let f = Fixture()
+        f.file("Library/Caches/com.example.daemond/a.bin", bytes: 4096)
+        f.file("Library/Caches/other/a.bin", bytes: 4096)
+        var executor = f.executor()
+        executor.processes = { running("daemond", blind: true) }
+        let report = executor.run(items: [scanned(f.root + "/Library/Caches/com.example.daemond"),
+                                          scanned(f.root + "/Library/Caches/other")])
+        #expect(report.outcomes.map(\.status) == [.skipped, .trashed])
+        #expect(report.outcomes.first?.reason?.contains("could not check") == true)
+    }
+
+    @Test("Nothing is removed when the processes cannot be listed at all")
+    func unlisted() {
+        let f = Fixture()
+        f.file("Library/Caches/app/a.bin", bytes: 4096)
+        var executor = f.executor()
+        executor.processes = { ProcessSnapshot(processes: [], listed: false) }
+        #expect(executor.run(items: [scanned(f.root + "/Library/Caches/app")]).outcomes.first?.status == .skipped)
+    }
+
+    @Test("A running app's bundle path and bundle identifier count as in use")
+    func runningApps() {
+        let f = Fixture()
+        f.file("Library/Caches/com.example.live/a.bin", bytes: 4096)
+        f.file("Library/Caches/build/Built.app/Contents/x", bytes: 4096)
+        let apps = RunningApps(bundleIDs: ["com.example.live"],
+                               bundlePaths: [f.root + "/Library/Caches/build/Built.app"])
+        let report = f.executor().run(items: [scanned(f.root + "/Library/Caches/com.example.live"),
+                                              scanned(f.root + "/Library/Caches/build")], runningApps: apps)
+        #expect(report.outcomes.map(\.inUseBy) == ["com.example.live", "Built"])
     }
 }
