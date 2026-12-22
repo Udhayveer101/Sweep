@@ -87,6 +87,9 @@ public struct ItemSelection: Sendable, Equatable {
     public private(set) var bytes: Int64 = 0
     /// Ticked items that sit in the Trash, which cleaning deletes for good.
     public private(set) var trashCount = 0
+    /// Ticked items that iCloud also holds, by name, for the confirmation.
+    private var synced: [UUID: String] = [:]
+    public var syncedNames: [String] { synced.values.sorted() }
 
     public init() {}
     public init(_ items: some Sequence<Item>) {
@@ -109,6 +112,7 @@ public struct ItemSelection: Sendable, Equatable {
         }
         bytes += Int64(sign) * item.bytes
         if item.category == .trash { trashCount += sign }
+        if item.removesEverywhere { synced[item.id] = selected ? item.displayName : nil }
     }
 }
 

@@ -172,9 +172,12 @@ public struct RecommendationEngine: Sendable {
         let selected = category.items.filter(\.autoSelected)
         if category.wasBlocked && category.items.isEmpty { return "Could not be read. It needs permission." }
         if category.items.isEmpty { return "Nothing found." }
+        let count = category.removableCount
+        let shownOnly = category.shownOnlyNote.map { " \($0)." } ?? ""
+        if count == 0 { return "Nothing Sweep can clean." + shownOnly }
         if selected.isEmpty {
-            return "\(category.items.count) item(s), \(Format.bytes(category.totalBytes)). None selected. Review them yourself."
+            return "\(count) item(s), \(Format.bytes(category.totalBytes)). None selected. Review them yourself." + shownOnly
         }
-        return "\(selected.count) of \(category.items.count) item(s) selected, \(Format.bytes(category.selectedBytes)) of \(Format.bytes(category.totalBytes))."
+        return "\(selected.count) of \(count) item(s) selected, \(Format.bytes(category.selectedBytes)) of \(Format.bytes(category.totalBytes))." + shownOnly
     }
 }
