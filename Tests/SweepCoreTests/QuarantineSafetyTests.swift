@@ -18,7 +18,8 @@ private func finding(_ path: String, hash: String? = nil) -> Finding {
             bytes: FS.meta(path)?.bytes ?? 0, threat: .knownMalware, confidence: .high,
             signals: [Signal(kind: .knownMalwareHash, detail: "match", name: "Test.Sample",
                              source: "test")],
-            sha256: hash ?? SHA256Digest.hex(ofFileAt: path))
+            sha256: hash ?? SHA256Digest.hex(ofFileAt: path),
+            contentDigest: FS.meta(path)?.isDirectory == true ? SHA256Digest.digest(ofItemAt: path) : nil)
 }
 
 private func chmod(_ path: String, _ mode: Int) {
@@ -132,5 +133,65 @@ struct QuarantineSafetyTests {
 
         #expect(await store.restore(await store.entries()[0]).status == .refused)
         #expect(!FS.exists(f.root + "/elsewhere/payload.sh"))
+    }
+
+    private func unsigned(_ path: String, digest: String?, cdhash: String? = nil) -> Finding {
+        Finding(path: path, displayName: (path as NSString).lastPathComponent, bytes: 0,
+                threat: .suspicious, confidence: .medium, signals: [],
+                cdhash: cdhash, contentDigest: digest)
+    }
+
+    @Test("A bundle swapped after the scan is refused")
+    func swappedBundle() async {
+        let f = Fixture("q-swap")
+        let app = f.dir("Bad.app")
+        f.file("Bad.app/Contents/Resources/run.sh", bytes: 16)
+        let scanned = unsigned(app, digest: SHA256Digest.digest(ofItemAt: app))
+        f.file("Bad.app/Contents/Resources/run.sh", bytes: 17)
+        let store = store(f)
+
+        #expect(await store.quarantine(scanned).status == .refused)
+        #expect(FS.exists(app))
+    }
+
+    @Test("A signed program is matched by its code identity")
+    func codeIdentity() async throws {
+        let f = Fixture("q-cdhash")
+        let tool = f.root + "/tool"
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: tool)
+        let cdhash = try #require(CodeSignatureInspector.inspect(path: tool).cdhash)
+        let store = store(f)
+
+        try FileManager.default.removeItem(atPath: tool)
+        try FileManager.default.copyItem(atPath: "/usr/bin/false", toPath: tool)
+        #expect(await store.quarantine(unsigned(tool, digest: nil, cdhash: cdhash)).status == .refused)
+        #expect(FS.exists(tool))
+
+        try FileManager.default.removeItem(atPath: tool)
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: tool)
+        #expect(await store.quarantine(unsigned(tool, digest: nil, cdhash: cdhash)).status == .quarantined)
+    }
+
+    @Test("With nothing to compare, nothing moves")
+    func noIdentity() async {
+        let f = Fixture("q-none")
+        let victim = f.file("payload.sh", bytes: 8)
+        #expect(await store(f).quarantine(unsigned(victim, digest: nil)).status == .refused)
+        #expect(FS.exists(victim))
+    }
+
+    @Test("What the scanner records is enough to quarantine a bundle it flagged")
+    func scannerRecordsIdentity() async throws {
+        let f = Fixture("q-scan")
+        let plist = f.dir("x/Bad.plugin/Contents") + "/Info.plist"
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.bad.plugin"],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: plist))
+        let context = ProtectionContext(home: f.root, roots: [f.root + "/x"], scanSystemDomains: false,
+                                        appleBlockedExtensions: ["com.bad.plugin"])
+        let report = try await MalwareScanner().scan(context: context)
+        let flagged = try #require(report.findings.first)
+        #expect(flagged.cdhash != nil || flagged.contentDigest != nil)
+        #expect(await store(f).quarantine(flagged).status == .quarantined)
     }
 }
