@@ -345,6 +345,7 @@ struct CategorySidebar: View {
 struct CategoryRow: View {
     @Environment(AppModel.self) private var model
     let result: CategoryResult
+    @State private var confirmingTrash = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -352,7 +353,12 @@ struct CategoryRow: View {
             // than expanding the selection, which is the destructive direction to guess wrong.
             Button {
                 let state = model.selectionState(for: result.category)
-                model.setSelection(for: result.category, selected: state == false)
+                // Cleaning these deletes them for good, so ticking them all is asked about first.
+                if state == false && result.category == .trash {
+                    confirmingTrash = true
+                } else {
+                    model.setSelection(for: result.category, selected: state == false)
+                }
             } label: {
                 Image(systemName: checkboxSymbol)
                     .foregroundStyle(model.selectionState(for: result.category) == false
@@ -363,6 +369,14 @@ struct CategoryRow: View {
             .disabled(!result.items.contains(where: \.isSelectable))
             .help(selectionHelp)
             .accessibilityLabel("\(result.category.title): \(selectionHelp)")
+            .confirmationDialog("Select everything in the Trash?", isPresented: $confirmingTrash) {
+                Button("Select All", role: .destructive) {
+                    model.setSelection(for: result.category, selected: true)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Cleaning items that are already in the Trash deletes them for good. This cannot be undone.")
+            }
 
             Image(systemName: result.category.symbol)
                 .font(.title3)
