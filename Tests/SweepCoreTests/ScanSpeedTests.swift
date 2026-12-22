@@ -18,6 +18,22 @@ struct ScanSpeedTests {
         #expect(Set(found.map(\.path)).count == 700)
     }
 
+    @Test("Compiled rules are reused, and compiled again when the rule file changes")
+    func rulesCache() throws {
+        let f = Fixture("speed-rules")
+        let target = f.file("target", bytes: 4)
+        let path = f.dir("rules") + "/set.yar"
+        func engine(_ rule: String) throws -> YaraEngine {
+            try "rule \(rule) { condition: true }".write(toFile: path, atomically: true, encoding: .utf8)
+            return YaraEngine(ruleSets: [.init(name: "Set", path: path, licence: "test")])
+        }
+        let first = try engine("First")
+        #expect(try engine("First").scan(path: target).matches.map(\.rule) == ["First"])
+        #expect(try engine("Second").scan(path: target).matches.map(\.rule) == ["Second"])
+        // The replaced rules stay alive for the engine still using them.
+        #expect(first.scan(path: target).matches.map(\.rule) == ["First"])
+    }
+
     @Test("Items are checked side by side, not one at a time")
     func concurrent() async throws {
         let f = Fixture("speed-concurrent")
