@@ -409,6 +409,23 @@ struct FalsePositiveBudgetTests {
         let server = try script(f, "Projects/web/server.js", "console.log('listening')\n")
         let backup = try script(f, "bin/backup.sh", "#!/bin/sh\nrsync -a ~/Documents /Volumes/Backup\n")
 
+        // Web apps a browser makes: ad-hoc, under the browser maker's identifier.
+        func app(_ name: String, _ identifier: String) throws -> String {
+            let root = f.root + "/Applications/\(name).app"
+            _ = try copy("Applications/\(name).app/Contents/MacOS/\(name)")
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleExecutable": name, "CFBundleIdentifier": identifier,
+                                   "CFBundlePackageType": "APPL"], format: .xml, options: 0)
+                .write(to: URL(fileURLWithPath: root + "/Contents/Info.plist"))
+            #expect(try run("/usr/bin/codesign", ["-f", "-s", "-", root]) == 0)
+            return root
+        }
+        let shims = [try app("Mail", "com.google.Chrome.app.abcdef"), try app("News", "com.apple.Safari.WebApp.1F")]
+
+        // A Homebrew service, started at login and kept running.
+        let service = try copy("homebrew/Cellar/redis/7.0/bin/redis-server")
+        try launchAgent(f, "homebrew.mxcl.redis", [service], extra: ["KeepAlive": true])
+
         try launchAgent(f, "dev.syncd", [daemon])
         try launchAgent(f, "dev.legacy", [unsigned])
         try launchAgent(f, "dev.mytool", [shared, "--serve"])
@@ -431,6 +448,9 @@ struct FalsePositiveBudgetTests {
         // Without a startup item nothing about these is worth a word.
         let bare = [adHoc, devApp, f.root + "/Projects/app/build/Debug/Demo.app"]
         #expect(!report.threats.contains { bare.contains($0.path) })
+        let noted = report.review ?? []
+        #expect(noted.allSatisfy { $0.confidence == .low && !$0.autoSelected })
+        #expect(!noted.contains { (bare + shims).contains($0.path) })
     }
 }
 
