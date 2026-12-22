@@ -206,3 +206,49 @@ struct InfostealerTraceTests {
         #expect(found.signals.contains { $0.kind == .hiddenExecutable })
     }
 }
+
+@Suite("Deleted running programs")
+struct DeletedProgramTests {
+
+    @Test("A real process whose file is removed is still found, by its old path")
+    func real() throws {
+        let f = Fixture("deleted-real")
+        let source = f.dir("src") + "/main.c"
+        try "#include <unistd.h>\nint main(void) { sleep(30); return 0; }".write(
+            toFile: source, atomically: true, encoding: .utf8)
+        let binary = f.dir("bin") + "/gone"
+        #expect(try run("/usr/bin/xcrun", ["clang", "-o", binary, source]) == 0)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        try process.run()
+        defer { process.terminate() }
+        #expect(ProcessInventory.deletedPath(of: process.processIdentifier) == nil)
+        try FileManager.default.removeItem(atPath: binary)
+        #expect(ProcessInventory.deletedPath(of: process.processIdentifier) == FS.normalize(binary))
+        #expect(ProcessInventory.running().contains { $0.pid == process.processIdentifier && $0.gone })
+    }
+
+    @Test("Updates and rebuilds are not reported")
+    func replaced() {
+        let there: Set<String> = ["/Applications/A.app", "/opt/homebrew/Cellar/x", "/Users/a"]
+        func replaced(_ path: String) -> Bool { ProcessInventory.wasReplaced(path) { there.contains($0) } }
+        #expect(replaced("/Applications/A.app/Contents/MacOS/old"))
+        #expect(replaced("/opt/homebrew/Cellar/x/1.2.0/bin/x"))
+        #expect(replaced("/Users/a/.local/share/claude/versions/2.1.0"))
+        #expect(replaced("/Users/a/p/.build/debug/t"))
+        #expect(!replaced("/Users/a/.helper"))
+        #expect(!replaced("/tmp/x/agent"))
+    }
+
+    @Test("Noted for review only")
+    func noted() async throws {
+        let f = Fixture("deleted-noted")
+        var process = ProcessInventory.Process(pid: 1, path: f.root + "/.helper")
+        process.gone = true
+        let gone = [process]
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [], scanSystemDomains: false, processes: { gone }))
+        #expect(report.findings.isEmpty)
+        #expect(report.review?.map(\.path) == [f.root + "/.helper"])
+    }
+}
