@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import SweepCore
 
-/// The executor no longer calls `eligibility`, so every refusal it gave is proven here.
+/// The executor no longer calls `eligibility`, so the refusals it gave are proven here. A second
+/// volume and cloud-only contents cannot be made in a fixture.
 @Suite("Clean-time refusals")
 struct CleanTimeRefusalTests {
 
@@ -50,8 +51,13 @@ struct CleanTimeRefusalTests {
         var policy = SafetyPolicy()
         policy.userProtectedPaths = [f.root + "/Library/Caches/mine"]
         let engine = SafetyEngine(home: f.root, policy: policy)
-        for path in [keychain, mine, f.root + "/Library/Caches", link, outside, f.root] {
-            #expect(outcome(f, path, engine: engine)?.status == .skipped, "\(path)")
+        let expected: [(String, SafetyEngine.Refusal)] = [
+            (keychain, .protectedLocation), (mine, .userProtected),
+            (f.root + "/Library/Caches", .containsProtected), (link, .containsSymlink),
+            (outside, .outsideHome), (f.root, .isHomeRoot),
+        ]
+        for (path, refusal) in expected {
+            #expect(outcome(f, path, engine: engine)?.reason == refusal.rawValue, "\(path)")
             #expect(FS.exists(path), "\(path)")
         }
     }
@@ -74,7 +80,24 @@ struct CleanTimeRefusalTests {
         let engine = SafetyEngine(home: f.root, cloudState: { _ in
             CloudState(isUploaded: false, hasConflicts: false)
         })
-        #expect(outcome(f, file, engine: engine)?.status == .skipped)
+        #expect(outcome(f, file, engine: engine)?.reason == SafetyEngine.Refusal.cloudNotReady.rawValue)
+        #expect(FS.exists(file))
+    }
+
+    @Test("An app profile is left alone")
+    func appProfile() {
+        let f = Fixture()
+        let file = f.file("Library/Application Support/Google/Chrome/Default/History", bytes: 4096)
+        #expect(outcome(f, file)?.reason == SafetyEngine.Refusal.protectedLocation.rawValue)
+        #expect(FS.exists(file))
+    }
+
+    @Test("With unreadable Dropbox settings, no ordinary folder is trusted")
+    func dropboxUnreadable() {
+        let f = Fixture()
+        f.file(".dropbox/info.json", bytes: 16)
+        let file = f.file("Documents/a.bin", bytes: 4096)
+        #expect(outcome(f, file)?.reason == SafetyEngine.Refusal.dropboxUnreadable.rawValue)
         #expect(FS.exists(file))
     }
 }

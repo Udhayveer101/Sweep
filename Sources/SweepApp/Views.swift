@@ -101,7 +101,7 @@ struct RecoveryBanner: View {
                     note(restorable.map(\.displayName).formatted(.list(type: .and)))
                         .lineLimit(3)
                 } else if unsure.isEmpty && deleted == 0 {
-                    Text("It had already moved some items. They are no longer waiting in the Trash.")
+                    Text("It had already moved some items. Sweep could not find them in the Trash.")
                 }
                 if deleted > 0 {
                     Text("\(deleted) item(s) that were in the Trash had already been deleted for good.")
@@ -745,7 +745,7 @@ struct DoneView: View {
             Text(report.cancelled ? "Cleanup stopped" : "Cleanup finished")
                 .font(.title2)
             // Only what a re-check confirmed had left its place is counted.
-            Text(report.sizeSentence)
+            Text(model.undoResult.map { afterPutBack(report, $0) } ?? report.sizeSentence)
                 .foregroundStyle(.secondary)
             if !report.problems.isEmpty {
                 Text("\(report.problems.count) item(s) were left alone. Each one is listed below with the reason.")
@@ -753,6 +753,18 @@ struct DoneView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+extension DoneView {
+    /// Once Put Back has run, "moved to Trash" would no longer be true.
+    fileprivate func afterPutBack(_ report: CleanupReport, _ result: Restorer.Result) -> String {
+        let back = result.failed.isEmpty ? "What went to the Trash has been put back."
+            : "Some items could not be put back. Each one is listed below."
+        guard report.freedBytes > 0 else { return back }
+        let freed = CleanupReport.sizePhrase(moved: 0, freed: report.freedBytes,
+                                             upTo: report.sizeIsUpperBound == true)
+        return "\(freed). \(back)"
     }
 }
 
@@ -810,7 +822,7 @@ struct ProblemList: View {
                         .foregroundStyle(outcome.status == .failed ? .red : .orange)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(outcome.displayName)
-                        Text(outcome.inUseBy.map { "Quit \(appName($0)) to clean this." }
+                        Text(outcome.inUseBy.flatMap(appName).map { "Quit \($0) to clean this." }
                              ?? outcome.reason ?? "No reason recorded.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -822,9 +834,18 @@ struct ProblemList: View {
         }
     }
 
-    /// `inUseBy` is a bundle identifier for a running app, and already a name otherwise.
-    private func appName(_ who: String) -> String {
-        NSRunningApplication.runningApplications(withBundleIdentifier: who).first?.localizedName ?? who
+    /// The app a person can quit, or nil when `who` is a background process: then the plain
+    /// reason is shown. `inUseBy` is a bundle identifier, an app name or a process name.
+    private func appName(_ who: String) -> String? {
+        // An installed app keeps its name here after the user has quit it.
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: who) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        let running = NSWorkspace.shared.runningApplications.contains {
+            $0.activationPolicy != .prohibited
+                && ($0.localizedName == who || $0.bundleURL?.deletingPathExtension().lastPathComponent == who)
+        }
+        return running ? who : nil
     }
 }
 
