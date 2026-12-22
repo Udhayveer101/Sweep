@@ -225,6 +225,11 @@ public struct TrashScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        // iCloud Drive keeps Trash of its own. Shown only: emptying it reaches every device.
+        for (folder, name) in [(".Trash", "iCloud Trash"), ("com~apple~CloudDocs/.Trash", "iCloud Drive Trash")] {
+            ctx.showOnly(ctx.path("Library/Mobile Documents/" + folder), category: category, name: name,
+                         how: "Empty it from Recently Deleted in the Files app or on iCloud.com.", into: &result)
+        }
         return result
     }
 }

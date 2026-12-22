@@ -50,3 +50,19 @@ struct LeftOutTests {
         #expect(report.protectedItems.allSatisfy { $0.bytes > 0 })
     }
 }
+
+@Suite("iCloud Trash, large leftovers and local snapshots")
+struct ReadOnlyExtrasTests {
+    @Test("Both iCloud Trash folders are shown with a size and are never removed")
+    func iCloudTrash() async {
+        let f = Fixture()
+        let paths = ["Library/Mobile Documents/.Trash", "Library/Mobile Documents/com~apple~CloudDocs/.Trash"]
+        paths.forEach { f.file($0 + "/gone.bin") }
+        let items = await TrashScanner().scan(f.context()).items
+        #expect(items.map(\.displayName) == ["iCloud Trash", "iCloud Drive Trash"])
+        #expect(items.allSatisfy { $0.category == .trash && $0.displayOnly == true && !$0.isSelectable && !$0.autoSelected })
+        let report = f.executor().run(items: items)
+        #expect(report.outcomes.map(\.status) == [.skipped, .skipped])
+        #expect(paths.allSatisfy { FS.exists(f.root + "/" + $0 + "/gone.bin") })
+    }
+}
