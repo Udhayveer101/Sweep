@@ -461,16 +461,34 @@ public struct ScreenCaptureScanner: CleanupScanner {
                            "simulator screenshot", "cleanshot"]
     static let extensions: Set<String> = ["png", "jpg", "jpeg", "mov", "mp4", "heic"]
 
+    /// The `location` set for screenshots, when it is a folder inside home.
+    static func captureFolder(_ ctx: ScanContext) -> String? {
+        let plist = ctx.path("Library/Preferences/com.apple.screencapture.plist")
+        guard let data = FileManager.default.contents(atPath: plist),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              var folder = dict["location"] as? String else { return nil }
+        if folder.hasPrefix("~/") { folder = ctx.home + folder.dropFirst() }
+        guard folder.hasPrefix("/") else { return nil }
+        folder = FS.lexical(folder)
+        return FS.isDescendant(folder, of: ctx.home) && !ctx.safety.blocksWalk(folder) ? folder : nil
+    }
+
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
-        // ~/Pictures omitted for the same least-privilege reason as LargeFileScanner.
-        for root in ["Desktop", "Downloads", "Documents", "Movies"] {
+        // ~/Pictures omitted for the same least-privilege reason as LargeFileScanner, unless the
+        // user saves captures there.
+        var roots = ["Desktop", "Downloads", "Documents", "Movies"].map(ctx.path)
+        if let chosen = Self.captureFolder(ctx), !roots.contains(chosen) { roots.append(chosen) }
+        for root in roots {
             if Task.isCancelled { return result }
-            for entry in ctx.rootChildren(ctx.path(root), into: &result) {
+            for entry in ctx.rootChildren(root, into: &result) {
                 if Task.isCancelled { return result }
                 let name = (entry as NSString).lastPathComponent.lowercased()
+                // The name still counts: Spotlight may not have indexed the file, and records nothing
+                // of the kind for recordings.
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()),
-                      Self.prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+                      Self.prefixes.contains(where: { name.hasPrefix($0) })
+                        || ctx.metadata.isScreenCapture(entry) else { continue }
                 if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }

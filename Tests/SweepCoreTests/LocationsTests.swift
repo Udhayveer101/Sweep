@@ -43,4 +43,22 @@ struct LocationsTests {
         #expect(await large(f).unreadableRoots == [desktop])
         #expect(await ScreenCaptureScanner().scan(f.context()).unreadableRoots == [desktop])
     }
+
+    @Test("Screenshots are found by Spotlight's mark or by name, also in the chosen folder")
+    func screenshots() async throws {
+        let f = Fixture()
+        f.file("Desktop/Captura.png")
+        f.file("Desktop/holiday.png")
+        f.file("Pictures/Shots/Screenshot 1.png")
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["location": "~/Pictures/Shots"],
+                                                       format: .xml, options: 0)
+        f.dir("Library/Preferences")
+        try plist.write(to: URL(fileURLWithPath: f.root + "/Library/Preferences/com.apple.screencapture.plist"))
+        let marked = MetadataReader(spotlight: { path in
+            ["kMDItemContentType": "public.png", "kMDItemIsScreenCapture": path.hasSuffix("Captura.png")] })
+        let result = RecommendationEngine().apply(
+            to: [await ScreenCaptureScanner().scan(f.context(metadata: marked))])[0]
+        #expect(Set(result.items.map(\.displayName)) == ["Captura.png", "Screenshot 1.png"])
+        #expect(result.items.allSatisfy { $0.category == .screenRecordings && $0.risk == .review && !$0.autoSelected })
+    }
 }
