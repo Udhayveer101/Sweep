@@ -140,6 +140,7 @@ public struct CacheScanner: CleanupScanner {
         }
         containerCaches(ctx, into: &result)
         electronCaches(ctx, into: &result)
+        officeSharedCache(ctx, into: &result)
         return result
     }
 }
@@ -264,6 +265,7 @@ public struct InstallerScanner: CleanupScanner {
                 }
             }
         }
+        firmwareFiles(ctx, into: &result)
         return result
     }
 }
@@ -418,6 +420,7 @@ public struct LargeFileScanner: CleanupScanner {
             guard FS.exists(base) else { continue }
             walk(base, depth: 0, cutoff: cutoff, ctx: ctx, into: &result)
         }
+        chatMedia(ctx, into: &result)
         result.items.sort { $0.bytes > $1.bytes }
         return result
     }

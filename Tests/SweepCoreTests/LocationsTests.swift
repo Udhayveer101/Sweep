@@ -150,4 +150,49 @@ struct LocationsTests {
         #expect(left.count == 3)
         #expect(left.allSatisfy { $0.category == .appLeftovers && $0.risk == .review && !$0.autoSelected })
     }
+
+    @Test("Old or superseded firmware may be ticked; a recent newest one is for review")
+    func firmware() async {
+        let f = Fixture()
+        let folder = "Library/iTunes/iPhone Software Updates/"
+        f.file(folder + "iPhone15,2_17.9_21A1_Restore.ipsw")
+        f.file(folder + "iPhone15,2_17.10_21B2_Restore.ipsw")
+        let now = await later(InstallerScanner(), f.context())
+        #expect(Set(now.map { "\($0.displayName.split(separator: "_")[1]) \($0.risk.rawValue)" })
+            == ["17.9 safe", "17.10 review"])
+        #expect(now.allSatisfy { $0.category == .staleInstallers && $0.autoSelected == ($0.risk == .safe) })
+        #expect(await later(InstallerScanner(), f.context(now: future)).map(\.risk) == [.safe, .safe])
+    }
+
+    @Test("Chat media and the Office cache are shown with a size, cannot be ticked, and are not removed")
+    func showOnly() async {
+        let f = Fixture()
+        let media = [
+            "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/Media/a",
+            "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/stable/account-1/postbox/media/a",
+        ]
+        media.forEach { f.file($0) }
+        f.file("Library/Group Containers/UBF8T346G9.Office/Library/Caches/a")
+        let chat = await later(LargeFileScanner(), f.context(now: future))
+        #expect(Set(chat.map(\.displayName)) == ["WhatsApp media", "Telegram media"])
+        let office = await later(CacheScanner(), f.context(now: future))
+        #expect(office.map(\.category) == [.userCaches])
+        for item in chat + office {
+            #expect(item.displayOnly == true && item.risk == .unknown && !item.isSelectable && !item.autoSelected)
+            #expect(item.bytes > 0)
+        }
+        #expect(CategoryResult(category: .largeOldFiles, items: chat).totalBytes == 0)
+    }
+
+    @Test("The executor refuses a display-only row whatever its risk says")
+    func displayOnlyRefused() {
+        let f = Fixture()
+        let path = f.file("Documents/shown.bin")
+        let item = Item(category: .largeOldFiles, path: path, displayName: "shown.bin", bytes: 1,
+                        modified: .distantFuture, risk: .review, rationale: [], displayOnly: true)
+        #expect(!item.isSelectable)
+        let report = f.executor().run(items: [item])
+        #expect(report.outcomes.map(\.status) == [.skipped])
+        #expect(FS.exists(path))
+    }
 }

@@ -181,3 +181,99 @@ extension DeveloperJunkScanner {
         return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 }
+
+// MARK: - Device firmware
+
+extension InstallerScanner {
+    /// `iPhone15,2_17.1_21B74_Restore.ipsw`: the model, then the version and build.
+    static func firmware(_ name: String) -> (model: String, version: String)? {
+        let parts = name.split(separator: "_")
+        return parts.count >= 3 ? (String(parts[0]), "\(parts[1]) \(parts[2])") : nil
+    }
+
+    func firmwareFiles(_ ctx: ScanContext, into result: inout CategoryResult) {
+        let files = ["iPhone", "iPad", "iPod"]
+            .flatMap { ctx.rootChildren(ctx.path("Library/iTunes/\($0) Software Updates"), into: &result) }
+            .filter { ($0 as NSString).pathExtension.lowercased() == "ipsw" }
+        var newest: [String: String] = [:]
+        for case let found? in files.map({ Self.firmware(($0 as NSString).lastPathComponent) }) {
+            if newest[found.model].map({ found.version.compare($0, options: .numeric) == .orderedDescending }) ?? true {
+                newest[found.model] = found.version
+            }
+        }
+        for file in files {
+            if Task.isCancelled { return }
+            guard let item = ctx.makeItem(path: file, category: category, into: &result),
+                  let evidence = item.evidence else { continue }
+            let found = Self.firmware(item.displayName)
+            // The newest version seen for this model is some other file's.
+            let superseded = found != nil && newest[found!.model] != found!.version
+            guard ctx.safety.firmwareMayBeSelected(path: file, superseded: superseded,
+                                                   evidence: evidence, now: ctx.now) else {
+                result.items.append(item.forReview("Device firmware. A restore would download it again."))
+                continue
+            }
+            let why = Rationale(rule: superseded ? "Superseded firmware" : "Old firmware",
+                                detail: superseded
+                                    ? "A newer version for the same device sits beside it."
+                                    : "Device firmware that has not changed in a month. A restore downloads the current one.")
+            result.items.append(item.with(risk: .safe, rationale: [why] + evidence.statements(now: ctx.now, category: category),
+                                          autoSelected: false))
+        }
+    }
+}
+
+// MARK: - Shown, never removed
+
+extension ScanContext {
+    /// A size and where to deal with it. Not selectable, and the executor refuses it.
+    func showOnly(_ path: String, category: SweepCategory, name: String, how: String,
+                  into result: inout CategoryResult) {
+        guard let meta = FS.meta(path), meta.isDirectory, safety.pathRefusal(of: path) != .userProtected,
+              !FS.containsSymlink(path, upTo: FS.isDescendant(path, of: home) ? home : "/") else { return }
+        // A rough size is enough here, so the time is capped.
+        var capped = limits
+        capped.maxSeconds = 2
+        let walk = FS.aggregate(path, limits: capped, watch: safety.contentsWatch)
+        result.skipped.append(contentsOf: walk.skipped)
+        guard walk.bytes > 0 else { return }
+        let size = walk.truncated ? [Rationale(rule: "At least this big", detail: "Sweep stopped measuring part way.")] : []
+        result.items.append(Item(
+            category: category, path: path, displayName: name, bytes: walk.bytes,
+            modified: walk.newestModification, fileCount: max(walk.fileCount, 1), risk: .unknown,
+            confidence: .none, rationale: [Rationale(rule: "Shown only", detail: how)] + size,
+            displayOnly: true))
+    }
+}
+
+extension LargeFileScanner {
+    /// The chat database points at these files, so only the app may remove them.
+    func chatMedia(_ ctx: ScanContext, into result: inout CategoryResult) {
+        let containers = ctx.path("Library/Group Containers")
+        for (group, name) in [("group.net.whatsapp.WhatsApp.shared", "WhatsApp media"),
+                              ("group.net.whatsapp.WhatsAppSMB.shared", "WhatsApp Business media")] {
+            ctx.showOnly("\(containers)/\(group)/Message/Media", category: category, name: name,
+                         how: "Clear it inside WhatsApp: Settings, Storage and data, Manage storage.",
+                         into: &result)
+        }
+        func list(_ dir: String) -> [String] { (try? FS.children(of: dir).get()) ?? [] }
+        // `stable` or `appstore`, then one folder per account.
+        let accounts = list(containers + "/6N38VWS5BX.ru.keepcoder.Telegram").flatMap(list)
+            .filter { ($0 as NSString).lastPathComponent.hasPrefix("account-") }
+        for (index, account) in accounts.enumerated() {
+            ctx.showOnly(account + "/postbox/media", category: category,
+                         name: accounts.count > 1 ? "Telegram media (account \(index + 1))" : "Telegram media",
+                         how: "Clear it inside Telegram: Settings, Data and Storage, Storage Usage.",
+                         into: &result)
+        }
+    }
+}
+
+extension CacheScanner {
+    /// Office shares one cache between its apps, inside a container Sweep does not clean.
+    func officeSharedCache(_ ctx: ScanContext, into result: inout CategoryResult) {
+        ctx.showOnly(ctx.path("Library/Group Containers/UBF8T346G9.Office/Library/Caches"), category: category,
+                     name: "Microsoft Office shared cache",
+                     how: "Office's own cache. Remove it in Finder with every Office app closed.", into: &result)
+    }
+}

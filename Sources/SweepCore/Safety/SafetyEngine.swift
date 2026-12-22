@@ -690,6 +690,18 @@ public struct SafetyEngine: Sendable {
         }
     }
 
+    /// Whether an iPhone or iPad firmware file may arrive ticked. It can be downloaded again, so it
+    /// needs only to be superseded, or to have sat unused for the installer age.
+    public func firmwareMayBeSelected(path: String, superseded: Bool, evidence: UsageEvidence, now: Date) -> Bool {
+        guard !evidence.isRunning, evidence.confidence(for: .staleInstallers) >= .medium, !isSynced(path)
+        else { return false }
+        if superseded { return true }
+        let age = policy.installerAgeDays
+        guard let added = evidence.daysSinceAdded(now: now), added >= age,
+              evidence.daysSinceModified(now: now) >= age else { return false }
+        return evidence.daysSinceLastUse(now: now).map { $0 >= age } ?? true
+    }
+
     /// Read from the file itself: browsers and Mail set these, a file made here has neither.
     static func hasDownloadOrigin(_ path: String) -> Bool {
         FS.attribute("com.apple.quarantine", of: path) != nil

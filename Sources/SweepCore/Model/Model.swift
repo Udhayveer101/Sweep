@@ -111,6 +111,8 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
     public let attribution: Attribution?
     /// What the scan's size walk saw, so the cleanup can tell whether the tree is still the same.
     public let measured: Measurement?
+    /// Shown with its size and how to deal with it. Sweep never removes it.
+    public let displayOnly: Bool?
 
     public struct Measurement: Codable, Sendable, Hashable {
         public let fileCount: Int
@@ -142,7 +144,8 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         autoSelected: Bool = false,
         owningBundleID: String? = nil,
         attribution: Attribution? = nil,
-        measured: Measurement? = nil
+        measured: Measurement? = nil,
+        displayOnly: Bool? = nil
     ) {
         self.id = id
         self.category = category
@@ -159,18 +162,19 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         self.owningBundleID = owningBundleID
         self.attribution = attribution
         self.measured = measured
+        self.displayOnly = displayOnly
     }
 
     /// Whether the user may tick this at all. The executor refuses the same two tiers, so ticking
     /// one could only ever produce a total that is never cleaned.
-    public var isSelectable: Bool { risk != .protected && risk != .unknown }
+    public var isSelectable: Bool { risk != .protected && risk != .unknown && displayOnly != true }
 
     public func with(risk: Risk, rationale: [Rationale], autoSelected: Bool) -> Item {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes,
              modified: modified, fileCount: fileCount, risk: risk, confidence: confidence,
              evidence: evidence, rationale: rationale,
              autoSelected: autoSelected, owningBundleID: owningBundleID, attribution: attribution,
-             measured: measured)
+             measured: measured, displayOnly: displayOnly)
     }
 }
 
@@ -223,7 +227,8 @@ public struct CategoryResult: Sendable, Identifiable {
     public var isTrulyEmpty: Bool { items.isEmpty && unreadableRoots.isEmpty && failure == nil }
     public var wasBlocked: Bool { !unreadableRoots.isEmpty }
 
-    public var totalBytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
+    /// What could be cleaned, so rows that are only shown do not count.
+    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.displayOnly == true ? 0 : $1.bytes) } }
     public var selectedBytes: Int64 { items.filter(\.autoSelected).reduce(0) { $0 + $1.bytes } }
 }
 
