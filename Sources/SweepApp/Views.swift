@@ -193,6 +193,14 @@ struct ProtectionRow: View {
 
     var body: some View {
         let protection = model.protection
+        // Shown before and after a check: a changed file is not news that can wait for one.
+        ForEach(protection.tamperWarnings, id: \.self) { warning in
+            row {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(warning).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+        }
         switch protection.run.state {
         case .running(let phase):
             row {

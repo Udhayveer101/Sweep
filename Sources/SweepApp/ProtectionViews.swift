@@ -340,6 +340,22 @@ struct ProtectionDetailView: View {
             Divider()
 
             List {
+                if !model.protection.tamperWarnings.isEmpty {
+                    Section("Sweep's own files") {
+                        ForEach(model.protection.tamperWarnings, id: \.self) { warning in
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                if !model.protection.updateProblems.isEmpty {
+                    Section("The last definitions update did not finish") {
+                        ForEach(model.protection.updateProblems, id: \.feed) { problem in
+                            Label("\(problem.feed): \(problem.reason)", systemImage: "arrow.clockwise.circle")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
                 if !model.protection.outcomes.isEmpty {
                     Section("Results") {
                         ForEach(model.protection.outcomes) { outcome in
