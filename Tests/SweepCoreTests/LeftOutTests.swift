@@ -65,4 +65,18 @@ struct ReadOnlyExtrasTests {
         #expect(report.outcomes.map(\.status) == [.skipped, .skipped])
         #expect(paths.allSatisfy { FS.exists(f.root + "/" + $0 + "/gone.bin") })
     }
+
+    @Test("A leftover over 500 MB is for review, a smaller one is not held for its size")
+    func largeLeftover() {
+        let f = Fixture()
+        let path = f.file("Library/Application Support/com.gone.app/blob")
+        let old = UsageEvidence(modified: Date().addingTimeInterval(-400 * days))
+        func verdict(_ bytes: Int64) -> SafetyEngine.Verdict {
+            f.engine.classify(path: (path as NSString).deletingLastPathComponent, category: .appLeftovers,
+                              evidence: old, bytes: bytes, attribution: .exactBundleID)
+        }
+        #expect(verdict(1_000).risk == .safe)
+        #expect(verdict(600_000_000).risk == .review)
+        #expect(verdict(600_000_000).rationale.contains { $0.rule == "Large leftover" })
+    }
 }

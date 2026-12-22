@@ -400,6 +400,9 @@ public struct SafetyEngine: Sendable {
         return watch
     }
 
+    /// A leftover bigger than this is looked at before it goes.
+    static let leftoverReviewBytes: Int64 = 500_000_000
+
     static let dataExtensions: Set<String> = [
         "sqlite", "sqlite3", "sqlitedb", "db", "realm", "ldb", "kdbx", "wallet",
         "vm", "vmdk", "vdi", "vhd", "vhdx", "qcow2", "raw", "img", "dsk", "pvm", "vmwarevm", "utm",
@@ -578,6 +581,9 @@ public struct SafetyEngine: Sendable {
             holds.append(Rationale(
                 rule: "Holds your data",
                 detail: "There is a database, virtual disk or wallet here. Reinstalling the app would not bring it back."))
+        }
+        if category == .appLeftovers && bytes > Self.leftoverReviewBytes {
+            holds.append(Rationale(rule: "Large leftover", detail: "Over 500 MB, so look before removing it."))
         }
         if isProfileCache(path) {
             holds.append(Rationale(rule: "Inside an app profile", detail: "Quit the app before removing this."))
