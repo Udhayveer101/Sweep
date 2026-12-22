@@ -111,3 +111,47 @@ public struct ItemSelection: Sendable, Equatable {
         if item.category == .trash { trashCount += sign }
     }
 }
+
+/// What a row may show as its picture. An app's icon reads as proof of who owns something, so it
+/// is used only for an exact bundle identifier, never for a likeness of names.
+public enum IconChoice: Sendable, Equatable {
+    case app(String)
+    /// Left behind by an app that is no longer installed.
+    case removedApp
+    case file
+    case folder
+
+    public static func choose(category: SweepCategory, attribution: Attribution?, bundleID: String?,
+                              isDirectory: Bool, appInstalled: Bool) -> IconChoice {
+        // An installer is often named after an app. It is not that app.
+        if category != .staleInstallers, attribution == .exactBundleID, let bundleID {
+            if appInstalled { return .app(bundleID) }
+            if category == .appLeftovers { return .removedApp }
+        }
+        return isDirectory ? .folder : .file
+    }
+}
+
+/// Which files may be opened for a preview or a thumbnail. Both read the file, so anything
+/// doubtful is refused: folders and packages, links, installers, cloud-only files (reading one
+/// downloads it), other disks, and anything the malware check flagged or holds.
+public struct PreviewPolicy: Sendable {
+    private let excluded: [String]
+    private let device: Int32?
+
+    /// `sweepData` holds quarantined files, so nothing inside it is opened.
+    public init(home: String = NSHomeDirectory(), excluded: [String], sweepData: String? = nil) {
+        self.excluded = (excluded + [sweepData ?? HistoryStore.defaultDirectory.path]).map { FS.normalize($0) }
+        device = FS.meta(FS.normalize(home))?.deviceID
+    }
+
+    public func allows(_ path: String, risk: Risk = .safe) -> Bool {
+        guard risk != .protected, risk != .unknown,
+              !["dmg", "pkg", "mpkg", "iso"].contains((path as NSString).pathExtension.lowercased()),
+              let meta = FS.meta(path), !meta.isDirectory, !meta.isSymlink, !meta.isCloudOnly,
+              meta.deviceID == device, access(path, R_OK) == 0
+        else { return false }
+        let resolved = FS.normalize(path)
+        return !excluded.contains { resolved == $0 || FS.isDescendant(resolved, of: $0) }
+    }
+}

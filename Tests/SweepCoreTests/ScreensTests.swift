@@ -87,6 +87,37 @@ struct ScreensTests {
         #expect(selection.bytes == 10 && selection.trashCount == 0 && !selection.contains(b.id))
     }
 
+    @Test("Only an exact bundle identifier earns an app's icon")
+    func icons() {
+        func choose(_ category: SweepCategory, _ attribution: Attribution?, installed: Bool) -> IconChoice {
+            IconChoice.choose(category: category, attribution: attribution, bundleID: "com.example.app",
+                              isDirectory: true, appInstalled: installed)
+        }
+        #expect(choose(.userCaches, .exactBundleID, installed: true) == .app("com.example.app"))
+        #expect(choose(.userCaches, .nameHeuristic, installed: true) == .folder)
+        #expect(choose(.userCaches, .pathConvention, installed: true) == .folder)
+        #expect(choose(.appLeftovers, .exactBundleID, installed: false) == .removedApp)
+        #expect(choose(.staleInstallers, .exactBundleID, installed: true) == .folder)
+    }
+
+    @Test("Previews are refused for anything that should not be read")
+    func previews() throws {
+        let fixture = Fixture()
+        let photo = fixture.file("Pictures/a.jpg", bytes: 10)
+        let installer = fixture.file("Downloads/a.dmg", bytes: 10)
+        let flagged = fixture.file("Downloads/bad/tool.sh", bytes: 10)
+        let policy = PreviewPolicy(home: fixture.root, excluded: [fixture.root + "/Downloads/bad"],
+                                   sweepData: fixture.root + "/data")
+        #expect(policy.allows(photo))
+        #expect(!policy.allows(photo, risk: .unknown))
+        #expect(!policy.allows(installer))
+        #expect(!policy.allows(flagged))
+        #expect(!policy.allows(fixture.root + "/Pictures"))
+        let link = fixture.root + "/Pictures/link.jpg"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: photo)
+        #expect(!policy.allows(link))
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

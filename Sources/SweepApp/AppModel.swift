@@ -46,6 +46,9 @@ final class AppModel {
     private var recoveryStarted = false
     private var recoveryFinished = false
 
+    /// The file Quick Look is showing.
+    var previewURL: URL?
+
     /// Protection runs as a scope of the same scan, not a separate app.
     let protection = ProtectionModel()
     let updates = UpdateModel()
@@ -375,6 +378,28 @@ final class AppModel {
                 || $0.path.lowercased().contains(q)
                 || $0.categoryTitle.lowercased().contains(q)
         }
+    }
+
+    // MARK: - Preview
+
+    /// Built when asked, so it covers whatever the malware check has found by now.
+    var previewPolicy: PreviewPolicy {
+        let held = protection.quarantined + protection.removed
+        return PreviewPolicy(excluded: Array(protection.flaggedPaths)
+                             + held.map(\.originalPath) + held.compactMap(\.trashPath))
+    }
+
+    /// Whether the malware check flagged this item or something inside it.
+    func isFlagged(_ item: Item) -> Bool {
+        protection.flaggedPaths.contains { $0 == item.path || $0.hasPrefix(item.path + "/") }
+    }
+
+    func quickLook(_ item: Item) {
+        guard !isFlagged(item), previewPolicy.allows(item.path, risk: item.risk) else {
+            NSSound.beep()
+            return
+        }
+        previewURL = URL(fileURLWithPath: item.path)
     }
 
     // MARK: - Actions

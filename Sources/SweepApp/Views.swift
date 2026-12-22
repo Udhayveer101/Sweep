@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import SweepCore
 
 // MARK: - Home
@@ -543,8 +544,10 @@ struct CategoryRow: View {
 struct ItemList: View {
     @Environment(AppModel.self) private var model
     let category: SweepCategory
+    @State private var highlighted: UUID?
 
     var body: some View {
+        @Bindable var model = model
         let result = model.result(for: category)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
@@ -584,12 +587,21 @@ struct ItemList: View {
                                            description: Text("Sweep checked this category and found nothing."))
                 }
             } else {
-                List {
+                List(selection: $highlighted) {
                     ForEach(model.items(in: category)) { item in
-                        ItemRow(item: item)
+                        ItemRow(item: item).tag(item.id)
                     }
                 }
                 .listStyle(.inset)
+                .onKeyPress(.space) {
+                    guard let item = model.items(in: category).first(where: { $0.id == highlighted })
+                    else { return .ignored }
+                    model.quickLook(item)
+                    return .handled
+                }
+                .quickLookPreview($model.previewURL)
+                // A file flagged while it is on screen must not stay there.
+                .onChange(of: model.protection.flaggedPaths) { model.previewURL = nil }
             }
         }
     }
@@ -640,8 +652,10 @@ struct ItemRow: View {
     @Environment(AppModel.self) private var model
     let item: Item
     @State private var showDetail = false
+    @State private var visual = RowVisual()
 
     var body: some View {
+        let flagged = model.isFlagged(item)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
@@ -653,8 +667,16 @@ struct ItemRow: View {
 
                 // The picture answers "which app or file is this?" before any text is read.
                 Group {
-                    if let image = ItemOwner.icon(for: item) {
-                        Image(nsImage: image).resizable()
+                    if flagged {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title2).foregroundStyle(.orange)
+                    } else if let image = visual.icon {
+                        Image(nsImage: image).resizable().scaledToFit()
+                            .overlay(alignment: .bottomTrailing) {
+                                if visual.removedApp {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }
+                            }
                     } else {
                         Image(systemName: item.category.symbol)
                             .font(.title3)
@@ -664,10 +686,11 @@ struct ItemRow: View {
                     }
                 }
                 .frame(width: 36, height: 36)
-                .accessibilityHidden(true)
+                .accessibilityLabel("The malware check flagged this")
+                .accessibilityHidden(!flagged)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ItemOwner.appName(for: item) ?? item.displayName)
+                    Text(visual.appName ?? item.displayName)
                         .font(.body.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
                     Text("\(item.category.kindLabel) · changed \(item.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
@@ -716,7 +739,12 @@ struct ItemRow: View {
             }
         }
         .padding(.vertical, 4)
+        .task(id: "\(item.path)|\(flagged)") {
+            visual = await ItemOwner.visual(for: item, policy: model.previewPolicy, flagged: flagged)
+        }
         .contextMenu {
+            Button("Quick Look") { model.quickLook(item) }
+                .disabled(flagged)
             Button("Reveal in Finder") { model.reveal(item.path) }
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
