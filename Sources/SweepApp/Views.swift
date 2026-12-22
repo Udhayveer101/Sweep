@@ -16,7 +16,7 @@ struct HomeView: View {
                         BrandMark(size: 72)
                         Text("Sweep")
                             .font(.system(size: 36, weight: .semibold, design: .rounded))
-                        Text("Find files your Mac no longer needs. Nothing is deleted until you say so, and everything goes to the Trash first.")
+                        Text("Find files your Mac no longer needs. Nothing is deleted until you say so. What you clean goes to the Trash first, except items already in the Trash, which are deleted for good.")
                             .font(.title3)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -262,6 +262,13 @@ struct ResultsView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
+            if let line = model.report?.hiddenLine {
+                Text(line)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.vertical, 6)
+            }
             Divider()
             // Protection is reachable from here whatever it found: a security feature that
             // only appears when something is wrong cannot be checked, only reacted to.
@@ -288,7 +295,7 @@ struct ResultsView: View {
         let permanent = trashCount > 0
             ? "\(trashCount) item(s) already in the Trash will be deleted for good. This cannot be undone. " : ""
         let recoverable = others > 0
-            ? "\(trashCount > 0 ? "The other \(others) item(s) go" : "Everything goes") to the Trash, and you can put it back from here or from History." : ""
+            ? "\(trashCount > 0 ? "The other \(others) item(s) go" : "Everything goes") to the Trash. You can put it back on the next screen, or recover it from the Trash until you empty it." : ""
         return permanent + recoverable
     }
 
@@ -789,18 +796,18 @@ struct UndoBanner: View {
                 }
             } else {
                 HStack {
-                    Label("Everything went to the Trash", systemImage: "trash")
+                    Label(model.cleanupReport?.putBackHeadline ?? "", systemImage: "trash")
                         .font(.headline)
                     Spacer()
                     Button(model.undoSecondsRemaining > 0
-                           ? "Put Everything Back (\(model.undoSecondsRemaining))"
-                           : "Put Everything Back") { model.undoCleanup() }
+                           ? "Put Back (\(model.undoSecondsRemaining))"
+                           : "Put Back") { model.undoCleanup() }
                         .buttonStyle(.borderedProminent)
                     if model.undoSecondsRemaining > 0 {
                         Button("Keep") { model.dismissUndo() }
                     }
                 }
-                Text("This stays available while you are on this screen. Afterwards the items remain in the Trash, so you can still recover them there until you empty it.")
+                Text("This stays available while you are on this screen. Afterwards what went to the Trash stays there, so you can still recover it until you empty it.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

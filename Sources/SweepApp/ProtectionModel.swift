@@ -126,7 +126,7 @@ final class ProtectionModel {
 
         do {
             let result = try await scanner.scan(context: context) { event in
-                Task { @MainActor [weak self] in self?.apply(event) }
+                Task { @MainActor in self.apply(event) }
             }
             report = result
             selection = Set(result.findings.filter(\.autoSelected).map(\.id))

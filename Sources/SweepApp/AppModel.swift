@@ -186,7 +186,7 @@ final class AppModel {
             async let protectionScan: Void = runProtection ? protection.scan() : ()
             do {
                 let report = try await orchestrator.scan(context: context) { event in
-                    Task { @MainActor [weak self] in self?.apply(event) }
+                    Task { @MainActor in self.apply(event) }
                 }
                 await protectionScan
                 await MainActor.run {
@@ -234,8 +234,7 @@ final class AppModel {
         let running = runningApps()
         return ScanContext(home: NSHomeDirectory(),
                            safety: SafetyEngine(home: NSHomeDirectory(), policy: policy),
-                           runningApps: running,
-                           installed: InstalledApps.scanDisk())
+                           runningApps: running)
     }
 
     private func runningApps() -> RunningApps {
@@ -284,15 +283,14 @@ final class AppModel {
         cleanupTask = Task.detached(priority: .userInitiated) { [historyStore] in
             let report = executor.run(items: items, runningApps: running) { event in
                 if case .progress(let completed, let total, let current) = event {
-                    Task { @MainActor [weak self] in
-                        self?.cleanupProgress = (completed, total, current)
+                    Task { @MainActor in
+                        self.cleanupProgress = (completed, total, current)
                     }
                 }
             }
             await historyStore.record(report)
             let all = await historyStore.all()
-            await MainActor.run { [weak self] in
-                guard let self else { return }
+            await MainActor.run {
                 self.cleanupReport = report
                 self.history = all
                 self.cleanupProgress = nil
