@@ -189,3 +189,57 @@ struct InUseTests {
         #expect(report.outcomes.map(\.inUseBy) == ["com.example.live", "Built"])
     }
 }
+
+@Suite("Locked and swapped items")
+struct LockedAndSwappedTests {
+
+    @Test("A locked file, or a folder holding one, is refused")
+    func locked() {
+        let f = Fixture()
+        let file = f.file("Library/Caches/one/a.bin", bytes: 4096)
+        let inner = f.file("Library/Caches/two/deep/b.bin", bytes: 4096)
+        let items = [scanned(file), scanned(f.root + "/Library/Caches/two")]
+        for p in [file, inner] { chflags(p, UInt32(UF_IMMUTABLE)) }
+        defer { for p in [file, inner] { chflags(p, 0) } }
+
+        let report = f.executor().run(items: items)
+        #expect(report.outcomes.map(\.status) == [.skipped, .skipped])
+        #expect(report.outcomes.allSatisfy { $0.reason?.isEmpty == false })
+        #expect(FS.exists(file) && FS.exists(inner))
+    }
+
+    @Test("An item swapped after the checks is not moved")
+    func swapped() {
+        let f = Fixture()
+        let file = f.file("Library/Caches/app/a.bin", bytes: 4096)
+        let other = f.file("Documents/important.bin", bytes: 4096)
+        var executor = f.executor()
+        executor.beforeMove = { path in
+            try FileManager.default.removeItem(atPath: path)
+            try FileManager.default.moveItem(atPath: other, toPath: path)
+        }
+        let report = executor.run(items: [scanned(file)])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(report.outcomes.first?.reason?.contains("replaced") == true)
+        #expect(FS.exists(file), "what was swapped in stays where it is")
+    }
+
+    @Test("A folder the app recreates straight away still counts as moved, and can be put back")
+    func recreated() {
+        let f = Fixture()
+        f.file("Library/Caches/app/a.bin", bytes: 4096)
+        let target = f.root + "/Library/Caches/app"
+        let trash = f.dir(".Trash")
+        let executor = CleanupExecutor(safety: f.engine, disposal: .init(
+            trash: { path in
+                let to = trash + "/app"
+                try FileManager.default.moveItem(atPath: path, toPath: to)
+                try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+                return to
+            },
+            remove: { _ in }))
+        let outcome = executor.run(items: [scanned(target)]).outcomes.first
+        #expect(outcome?.status == .trashed)
+        #expect(outcome?.trashPath == trash + "/app")
+    }
+}

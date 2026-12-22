@@ -9,6 +9,8 @@ public struct CleanupExecutor: Sendable {
     var recheckSeconds: TimeInterval = 30
     /// What is in use right now. The public initialiser asks the system; tests inject.
     var processes: @Sendable () -> ProcessSnapshot = { ProcessSnapshot(processes: []) }
+    /// Test hook: runs after every check has passed, just before the last look at the item.
+    var beforeMove: @Sendable (String) throws -> Void = { _ in }
 
     public init(safety: SafetyEngine) {
         self.init(safety: safety, disposal: .system)
@@ -57,14 +59,16 @@ public struct CleanupExecutor: Sendable {
             return .blocked(refusal.rawValue,
                             inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
         }
-        guard FS.exists(item.path) else { return .blocked(SafetyEngine.Refusal.notFound.rawValue) }
-        if FS.isSymlink(item.path) { return .blocked(SafetyEngine.Refusal.containsSymlink.rawValue) }
+        guard let meta = FS.meta(item.path) else { return .blocked(SafetyEngine.Refusal.notFound.rawValue) }
+        if meta.isSymlink { return .blocked(SafetyEngine.Refusal.containsSymlink.rawValue) }
+        if meta.isLocked || meta.isRestricted { return .blocked("It is locked, so it was left alone.") }
 
         // The whole tree, with no cap on depth or files: whatever is not looked at here would
         // be removed unseen. Only time is capped, and running out leaves the item alone.
         let walk = FS.aggregate(item.path, limits: FS.WalkLimits(
             maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds), watch: Self.keep)
         if let reason = holdsProtected(item.path, walk) ?? unseen(walk) { return .blocked(reason) }
+        if walk.containsLocked { return .blocked("Something inside it is locked, so it was left alone.") }
 
         let changed = Check.blocked(SafetyEngine.Refusal.changed.rawValue)
         guard let scanned = item.measured else {
@@ -140,7 +144,11 @@ public struct CleanupExecutor: Sendable {
                     check = .blocked("Sweep could not check whether \(who) is using it, so it was left alone.")
                 }
             }
-            if case .blocked(let reason, let inUseBy) = check {
+            let walk: FS.Aggregate
+            switch check {
+            case .ready(let seen):
+                walk = seen
+            case .blocked(let reason, let inUseBy):
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
                     bytes: item.bytes, status: .skipped, reason: reason, inUseBy: inUseBy))
@@ -150,6 +158,15 @@ public struct CleanupExecutor: Sendable {
             let permanent = isPermanent(item)
             do {
                 var trashPath: String?
+                try beforeMove(item.path)
+                // The path may now name something else than what was looked at above.
+                guard FS.meta(item.path).map(FS.FileIdentity.init) == walk.identity else {
+                    outcomes.append(ItemOutcome(
+                        path: item.path, displayName: item.displayName, category: item.category,
+                        bytes: item.bytes, status: .skipped,
+                        reason: "It was replaced while Sweep was about to remove it."))
+                    continue
+                }
                 if permanent {
                     try disposal.remove(item.path)
                 } else {
@@ -157,7 +174,8 @@ public struct CleanupExecutor: Sendable {
                 }
                 // Verify rather than assume. A "successful" call that left the path in place
                 // must not be reported as freed space.
-                if FS.exists(item.path) {
+                // Only the same file still there is a failure: an app may already have made a new one.
+                if FS.meta(item.path).map(FS.FileIdentity.init) == walk.identity {
                     outcomes.append(ItemOutcome(
                         path: item.path, displayName: item.displayName, category: item.category,
                         bytes: item.bytes, status: .failed,
