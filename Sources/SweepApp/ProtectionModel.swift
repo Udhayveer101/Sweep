@@ -106,7 +106,7 @@ final class ProtectionModel {
             definitions: store,
             baseline: baselineStore.load(),
             yara: engine.isLoaded ? engine : nil,
-            appleBlockedExtensions: Set(blocked.blockedExtensions),
+            appleBlockedExtensions: blocked.blockedExtensions,
             quarantined: await quarantineStore.heldDigests())
 
         await loadBrowserExtensions()

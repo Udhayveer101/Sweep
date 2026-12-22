@@ -206,8 +206,10 @@ struct QuarantineSafetyTests {
         try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.bad.plugin"],
                                            format: .xml, options: 0)
             .write(to: URL(fileURLWithPath: plist))
-        let context = ProtectionContext(home: f.root, roots: [f.root + "/x"], scanSystemDomains: false,
-                                        appleBlockedExtensions: ["com.bad.plugin"])
+        let context = ProtectionContext(home: f.root, roots: [f.root + "/x"],
+                                        definitions: DefinitionsStore(blocklistedCertificates: ["bad"]),
+                                        scanSystemDomains: false,
+                                        signature: { _ in fakeSignature(.unsigned, leaf: "bad") })
         let report = try await MalwareScanner().scan(context: context)
         let flagged = try #require(report.findings.first)
         #expect(flagged.cdhash != nil || flagged.contentDigest != nil)

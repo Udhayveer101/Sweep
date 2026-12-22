@@ -4,9 +4,9 @@ import Testing
 
 /// A signature the scanner is told it read, so no test depends on a real identity.
 func fakeSignature(_ status: CodeSignature.Status, cdhash: String? = nil, teamID: String? = nil,
-                   signingID: String? = nil) -> CodeSignature {
+                   signingID: String? = nil, leaf: String? = nil) -> CodeSignature {
     CodeSignature(status: status, cdhash: cdhash, teamID: teamID, signingID: signingID,
-                  leafCertificateSHA256: nil, isHardenedRuntime: false,
+                  leafCertificateSHA256: leaf, isHardenedRuntime: false,
                   designatedRequirementMismatch: false, rawStatus: 0)
 }
 
@@ -74,5 +74,45 @@ struct TrustBaselineBuildTests {
         }
         #expect(baseline.evaluate(signature: fakeSignature(.adHoc, cdhash: "x"), exactMatch: false) != .untrusted)
         #expect(baseline.evaluate(signature: fakeSignature(.adHoc, cdhash: "x"), exactMatch: true) == .untrusted)
+    }
+}
+
+@Suite("Apple's blocked extensions")
+struct BlockedExtensionTests {
+
+    @Test("Each identifier keeps every team it is blocked for, and needs one")
+    func readsTeams() throws {
+        let f = Fixture("detect-xprotect-meta")
+        let path = f.dir("x") + "/XProtect.meta.plist"
+        let entries: [[String: String]] = [
+            ["CFBundleIdentifier": "com.bad.ext", "Developer Identifier": "AAA"],
+            ["CFBundleIdentifier": "com.bad.ext", "Developer Identifier": "BBB"],
+            ["CFBundleIdentifier": "com.noteam.ext"],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: ["ExtensionBlacklist": ["Extensions": entries]],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: path))
+        #expect(XProtectStatus.readBlockedExtensions(at: path) == ["com.bad.ext": ["AAA", "BBB"]])
+    }
+
+    @Test("Same identifier from another team, or with no team, is not blocked")
+    func teamMustMatch() async throws {
+        let f = Fixture("detect-blocked-team")
+        let contents = f.dir("Applications/Helper.app/Contents")
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.bad.ext"],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: contents + "/Info.plist"))
+
+        func blocked(team: String?) async throws -> Bool {
+            let context = ProtectionContext(
+                home: f.root, roots: [f.root], scanSystemDomains: false,
+                appleBlockedExtensions: ["com.bad.ext": ["AAA", "BBB"]],
+                signature: { _ in fakeSignature(.developerID, cdhash: "c", teamID: team) })
+            return try await MalwareScanner().scan(context: context).findings
+                .contains { $0.signals.contains { $0.kind == .appleBlockedExtension } }
+        }
+        #expect(try await blocked(team: "BBB"))
+        #expect(try await !blocked(team: "OTHER"))
+        #expect(try await !blocked(team: nil))
     }
 }
