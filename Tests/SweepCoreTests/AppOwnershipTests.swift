@@ -74,12 +74,26 @@ struct AppCatalogTests {
         #expect(await f.leftovers(installed).isEmpty)
     }
 
+    @Test("A folder spelled with hyphens belongs to the app spelled with spaces")
+    func spelling() async {
+        let f = Fixture()
+        f.app("Apps/Some English Test.app", id: "org.some.test")
+        let installed = f.catalog(f.indexed([("org.some.test", "Apps/Some English Test.app")]))
+        for name in ["some-english-test", "SomeEnglishTest", "some_english"] {
+            f.file("Library/Application Support/\(name)/x.bin", bytes: 5_000_000)
+        }
+        // Neither a stray file nor a container Sweep cannot read the owner of is a leftover.
+        f.file("Library/Containers/.DS_Store", bytes: 10_000)
+        f.file("Library/Containers/6B38CC92-D312-419C-9755-F97BD9F0E516/Data/x.bin", bytes: 5_000_000)
+        #expect(await f.leftovers(installed).isEmpty)
+    }
+
     @Test("An app found elsewhere keeps its data, and only a truly absent one is offered as safe")
     func elsewhere() async {
         let f = Fixture()
         f.app("Apps/Keep.app", id: "org.keeper.Keep")
         let installed = f.catalog(f.indexed([("org.keeper.Keep", "Apps/Keep.app")],
-                                            located: ["org.far.away": "/Volumes/x/Away.app"]))
+                                            located: ["org.far.Away": "/Volumes/x/Away.app"]))
         f.oldContainer("org.far.Away", owner: "org.far.Away")
         f.oldContainer("com.gone.Tool", owner: "com.gone.Tool")
         f.oldContainer("org.keeper.Other", owner: "org.keeper.Other")
@@ -119,7 +133,7 @@ struct AppCatalogTests {
         let f = Fixture()
         f.oldContainer("com.gone.Tool", owner: "com.gone.Tool")
         let old = Date(timeIntervalSinceNow: -900 * days)
-        let ctx = ScanContext(home: f.root, installed: InstalledApps(bundleIDs: ["a.b.c"], names: []),
+        let ctx = ScanContext(home: f.root, installed: InstalledApps(bundleIDs: ["a.b.c"], names: [], lookup: lookup()),
                               metadata: MetadataReader(spotlight: { _ in
                                   ["kMDItemLastUsedDate": old, "kMDItemFSName": "x"]
                               }))

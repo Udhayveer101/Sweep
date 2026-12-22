@@ -299,6 +299,9 @@ public struct LeftoverScanner: CleanupScanner {
                 // The folder name is a hint, not the answer: a container records the bundle
                 // identifier that actually owns it, which survives renames and UUID-named folders.
                 let declared = ContainerMetadata.owningBundleID(ofContainerAt: entry)
+                // Hidden files are not an app's folder. A UUID-named container whose owner macOS
+                // will not let Sweep read is somebody's, often an installed iPhone app's.
+                if folderName.hasPrefix(".") || (declared == nil && UUID(uuidString: folderName) != nil) { continue }
                 let identity = declared ?? folderName
                 guard !isApples(identity), !isApples(folderName),
                       !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) })

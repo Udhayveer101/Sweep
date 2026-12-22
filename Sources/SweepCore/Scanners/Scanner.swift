@@ -58,6 +58,9 @@ public struct InstalledApps: Sendable {
     public let lookup: AppLookup?
     private let blindSpot: String?
     private let ids: Set<String>
+    /// Names squashed to letters and digits: `some-app-name` is the folder of `Some App Name`.
+    private let appKeys: Set<String>
+    private let allKeys: Set<String>
     private let vendors: Set<String>
     private let teams = Teams()
 
@@ -71,6 +74,8 @@ public struct InstalledApps: Sendable {
         self.blindSpot = blindSpot
         ids = Set(bundleIDs.map { $0.lowercased() })
         vendors = Set(ids.compactMap(Self.vendor))
+        appKeys = Set(names.map(Self.squash)).subtracting([""])
+        allKeys = appKeys.union(helperNames.map(Self.squash)).subtracting([""])
     }
 
     /// The whole catalog for this Mac. Reads many files, so not for the main actor.
@@ -109,18 +114,19 @@ public struct InstalledApps: Sendable {
             name = String(name.dropFirst(first.count + 1))
         }
         let id = name.lowercased()
-        if ids.contains(id) || names.contains(id) || helperNames.contains(id) { return .installed }
+        let key = Self.squash(id)
+        if ids.contains(id) || allKeys.contains(key) { return .installed }
 
         var sameMaker = false
         if Self.looksLikeBundleID(id) {
             if ids.contains(where: { id.hasPrefix($0 + ".") || $0.hasPrefix(id + ".") }) { return .installed }
             // An app whose Info.plist was never read, but whose name is the last part.
-            if let leaf = id.split(separator: ".").last, names.contains(String(leaf)) { return .installed }
-            if lookup?.locate(id).isEmpty == false { return .installed }
+            if let leaf = id.split(separator: ".").last, appKeys.contains(Self.squash(String(leaf))) { return .installed }
+            if lookup?.locate(name).isEmpty == false { return .installed }
             sameMaker = Self.vendor(id).map(vendors.contains) ?? false
             if sameMaker && shared { return .installed }
         } else {
-            if names.contains(where: { $0.count >= 3 && id.count >= 3 && (id.hasPrefix($0) || $0.hasPrefix(id)) }) {
+            if appKeys.contains(where: { $0.count >= 3 && key.count >= 3 && (key.hasPrefix($0) || $0.hasPrefix(key)) }) {
                 return .installed
             }
             // "Mozilla", "Google": folders named after the maker.
@@ -128,6 +134,10 @@ public struct InstalledApps: Sendable {
         }
         if let team, teams.all(of: appPaths, lookup?.team).contains(team) { return .installed }
         return sameMaker || shared ? .unsure : .absent
+    }
+
+    private static func squash(_ name: String) -> String {
+        String(name.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 
     /// `com.vendor` from `com.vendor.App`; code hosts need one part more.

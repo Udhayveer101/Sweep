@@ -560,6 +560,11 @@ public struct SafetyEngine: Sendable {
         if let doubt {
             holds.append(Rationale(rule: "May still be in use", detail: doubt))
         }
+        // Without a Spotlight record there is no open date to rule out, only a write time.
+        if category == .appLeftovers && evidence.metadataUnavailable {
+            holds.append(Rationale(rule: "No usage record",
+                                   detail: "Spotlight has nothing on this folder, so Sweep cannot tell that nothing uses it."))
+        }
         if isSynced(path) {
             holds.append(Rationale(rule: "Synced with iCloud", detail: "Deleting it removes it on all devices."))
         }
