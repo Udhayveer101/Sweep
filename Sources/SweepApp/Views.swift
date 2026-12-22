@@ -9,6 +9,7 @@ struct HomeView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
+            ThreatBanner()
             ScrollView(.vertical) {
                 VStack(spacing: 28) {
                     // One idea per band, read top to bottom: what this is, the one action, then context.
@@ -39,12 +40,15 @@ struct HomeView: View {
                             isOn: Binding(
                                 get: { model.settings.protectionEnabled },
                                 set: { model.setProtectionEnabled($0) }),
-                            isEnabled: !model.isBusy)
+                            isEnabled: !model.isBusy && !model.protection.isScanning)
                         Text(model.settings.protectionEnabled
-                             ? "Also checks for malware. Takes a few minutes longer."
+                             ? "Also checks for malware. Storage results appear first, while the check carries on."
                              : "Storage only.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
+                        Button("Check for Malware Only") { model.protection.startScan() }
+                            .buttonStyle(.link)
+                            .disabled(model.isBusy || model.protection.isScanning)
                     }
                     .reveal(1)
 
@@ -64,6 +68,8 @@ struct HomeView: View {
                 .padding(.bottom, 28)
             }
             .scrollBounceBehavior(.basedOnSize)
+
+            ProtectionRow(offersCheck: false)
 
             if !model.history.isEmpty {
                 Divider()
@@ -170,6 +176,64 @@ struct HistoryStrip: View {
     }
 }
 
+// MARK: - Protection while it runs
+
+/// The protection line. While a check is running it says so and gives no verdict; a stopped or
+/// failed one says that. Only a finished check reaches `ProtectionStatusRow`.
+struct ProtectionRow: View {
+    @Environment(AppModel.self) private var model
+    /// Whether to offer a check when none has run.
+    let offersCheck: Bool
+
+    var body: some View {
+        let protection = model.protection
+        switch protection.run.state {
+        case .running(let phase):
+            row {
+                ProgressView().controlSize(.small)
+                Text("Still checking for malware: \(phase.title)"
+                     + (protection.examined > 0 ? " · \(protection.examined) checked" : ""))
+                Spacer()
+                Button("Stop") { protection.cancel() }.buttonStyle(.link)
+            }
+        case .stopped:
+            row {
+                Text("The malware check was stopped, so it reached no result.")
+                Spacer()
+                checkButton
+            }
+        case .failed(let message):
+            row {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                checkButton
+            }
+        case .finished:
+            ProtectionStatusRow()
+        case .idle:
+            if offersCheck {
+                row {
+                    Text("Malware has not been checked.").foregroundStyle(.secondary)
+                    Spacer()
+                    checkButton
+                }
+            }
+        }
+    }
+
+    private var checkButton: some View {
+        Button("Check for Malware") { model.protection.startScan() }.buttonStyle(.link)
+    }
+
+    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8, content: content)
+            .font(.callout)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+    }
+}
+
 // MARK: - Scanning
 
 struct ScanningView: View {
@@ -272,7 +336,7 @@ struct ResultsView: View {
             Divider()
             // Protection is reachable from here whatever it found: a security feature that
             // only appears when something is wrong cannot be checked, only reacted to.
-            ProtectionStatusRow()
+            ProtectionRow(offersCheck: true)
             Divider()
             ResultsFooter(confirming: $confirming)
         }
@@ -713,6 +777,7 @@ struct DoneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ThreatBanner()
             if let report = model.cleanupReport {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -733,6 +798,7 @@ struct DoneView: View {
                     .padding(24)
                 }
             }
+            ProtectionRow(offersCheck: false)
             Divider()
             HStack {
                 Spacer()

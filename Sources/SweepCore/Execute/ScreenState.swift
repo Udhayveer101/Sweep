@@ -1,0 +1,63 @@
+import Foundation
+
+/// Where a protection run stands. Cleanup results can be on screen while it is still going, so
+/// only a run that finished may show a verdict: not a stopped one, not a failed one, and not an
+/// event that arrives late from an earlier one.
+public struct ProtectionRun: Sendable, Equatable {
+    public enum State: Sendable, Equatable {
+        case idle
+        case running(ProtectionPhase)
+        case finished
+        case stopped
+        case failed(String)
+    }
+
+    public private(set) var state: State = .idle
+    public private(set) var examined = 0
+    public private(set) var id = 0
+
+    public init() {}
+
+    public var phase: ProtectionPhase? { if case .running(let phase) = state { phase } else { nil } }
+    public var isRunning: Bool { phase != nil }
+
+    /// The number to hand back with everything this run reports.
+    public mutating func start() -> Int {
+        id += 1
+        examined = 0
+        state = .running(.inventory)
+        return id
+    }
+
+    private func isCurrent(_ run: Int) -> Bool { run == id && isRunning }
+
+    public mutating func apply(_ event: ProtectionEvent, run: Int) {
+        guard isCurrent(run) else { return }
+        switch event {
+        case .phase(let phase): state = .running(phase)
+        case .progress(let count, _): examined = count
+        case .finished: break
+        }
+    }
+
+    /// True when the report may be shown.
+    public mutating func finish(run: Int, cancelled: Bool) -> Bool {
+        guard isCurrent(run) else { return false }
+        state = cancelled ? .stopped : .finished
+        return !cancelled
+    }
+
+    public mutating func fail(_ message: String, run: Int) {
+        if isCurrent(run) { state = .failed(message) }
+    }
+
+    public mutating func stop() {
+        if isRunning { state = .stopped }
+    }
+
+    public mutating func reset() {
+        id += 1
+        examined = 0
+        state = .idle
+    }
+}

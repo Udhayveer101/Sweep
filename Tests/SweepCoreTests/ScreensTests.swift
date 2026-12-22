@@ -15,6 +15,27 @@ struct ScreensTests {
         #expect(report([.trashed, .deleted]).putBackHeadline.contains("1 deleted for good cannot be put back"))
     }
 
+    @Test("A stopped or earlier protection run can never show a result")
+    func protectionRun() {
+        var run = ProtectionRun()
+        let first = run.start()
+        run.stop()
+        run.apply(.phase(.signatures), run: first)
+        #expect(run.state == .stopped)
+        let late = run.finish(run: first, cancelled: false)
+        #expect(!late)
+        let second = run.start()
+        run.apply(.progress(examined: 50, current: ""), run: first)
+        #expect(run.examined == 0)
+        let stale = run.finish(run: first, cancelled: false)
+        #expect(!stale && run.isRunning)
+        let cancelled = run.finish(run: second, cancelled: true)
+        #expect(!cancelled && run.state == .stopped)
+        let third = run.start()
+        let accepted = run.finish(run: third, cancelled: false)
+        #expect(accepted && run.state == .finished)
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

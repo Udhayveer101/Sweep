@@ -23,6 +23,8 @@ struct SweepApp: App {
                 Button("Scan") { model.startScan() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.isBusy)
+                Button("Check for Malware") { model.protection.startScan() }
+                    .disabled(model.isBusy || model.protection.isScanning)
             }
         }
 

@@ -53,6 +53,8 @@ final class AppModel {
     private let orchestrator = ScanOrchestrator()
     private let historyStore = HistoryStore()
     private var scanTask: Task<Void, Never>?
+    /// Which scan is current, so a cancelled one cannot report into the next.
+    private var scanRun = 0
     private var cleanupTask: Task<Void, Never>?
     private var undoTask: Task<Void, Never>?
     private var storageObservers: [any NSObjectProtocol] = []
@@ -175,40 +177,40 @@ final class AppModel {
         errorMessage = nil
 
         let context = makeContext()
-        let runProtection = settings.protectionEnabled
-        // A result from a previous run must not survive into a scan that did not produce one,
-        // or the screen would report protection findings the user did not just ask for.
-        if !runProtection { protection.clearResults() }
+        // A result from a previous run must not survive into a scan that did not produce one.
+        // A check the user started by itself is left alone either way.
+        if settings.protectionEnabled {
+            protection.startScan()
+        } else if !protection.isScanning {
+            protection.clearResults()
+        }
 
-        scanTask = Task { [orchestrator, protection] in
-            // When protection is on it runs concurrently with cleanup: both are disk-bound, and
-            // the user asked one question, so they should not wait for two sequential passes.
-            async let protectionScan: Void = runProtection ? protection.scan() : ()
+        scanRun += 1
+        let run = scanRun
+        // A cancelled scan may still be unwinding, and the orchestrator takes one at a time.
+        let previous = scanTask
+        scanTask = Task { [orchestrator] in
+            await previous?.value
             do {
                 let report = try await orchestrator.scan(context: context) { event in
-                    Task { @MainActor in self.apply(event) }
+                    Task { @MainActor in self.apply(event, run: run) }
                 }
-                await protectionScan
-                await MainActor.run {
-                    self.report = report
-                    self.selection = Set(report.allItems.filter(\.autoSelected).map(\.id))
-                    self.expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
-                    self.phase = .results
-                }
-            } catch is CancellationError {
-                await protectionScan
-                await MainActor.run { self.phase = .idle }
+                // A cancelled scan returns what it had, which must not appear as the results.
+                guard !Task.isCancelled, run == scanRun else { return }
+                self.report = report
+                selection = Set(report.allItems.filter(\.autoSelected).map(\.id))
+                expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
+                phase = .results
             } catch {
-                await protectionScan
-                await MainActor.run {
-                    self.errorMessage = "The scan could not start: \(error.localizedDescription)"
-                    self.phase = .idle
-                }
+                guard !Task.isCancelled, run == scanRun else { return }
+                errorMessage = "The scan could not start: \(error.localizedDescription)"
+                phase = .idle
             }
         }
     }
 
-    private func apply(_ event: ScanEvent) {
+    private func apply(_ event: ScanEvent, run: Int) {
+        guard run == scanRun else { return }
         switch event {
         case .started(let category):
             scanningCategories.insert(category)
@@ -222,7 +224,7 @@ final class AppModel {
 
     func cancelScan() {
         scanTask?.cancel()
-        scanTask = nil
+        scanRun += 1
         protection.cancel()
         phase = .idle
     }
@@ -419,7 +421,7 @@ final class AppModel {
     /// result describe neither setting. The control is also disabled in the UI, so this is the
     /// second of two guards rather than the only one.
     func setProtectionEnabled(_ enabled: Bool) {
-        guard !isBusy, settings.protectionEnabled != enabled else { return }
+        guard !isBusy, !protection.isScanning, settings.protectionEnabled != enabled else { return }
         settings.protectionEnabled = enabled
         saveSettings()
         // Turning it off clears any previous protection result, so the UI cannot keep showing
