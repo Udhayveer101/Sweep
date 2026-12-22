@@ -1485,7 +1485,7 @@ struct CoverageSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("What Sweep covers").font(.title2)
-                Text("These are the categories macOS shows in System Settings › Storage. Sweep works only inside your home folder and never estimates areas it cannot measure, so several rows below carry no number by design.")
+                Text("These are the categories macOS shows in System Settings › Storage. Sweep removes files only from your home folder. A few places outside it are measured and shown, never removed. It does not estimate what it cannot measure, so several rows below carry no number.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
