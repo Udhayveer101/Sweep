@@ -13,11 +13,13 @@ public actor HistoryStore {
     /// write instead of being overwritten.
     private var fileIsDamaged = false
 
-    public init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Sweep", isDirectory: true)
-        self.fileURL = base.appendingPathComponent("history.json")
+    }
+
+    public init(directory: URL? = nil) {
+        self.fileURL = (directory ?? Self.defaultDirectory).appendingPathComponent("history.json")
     }
 
     public func all() -> [CleanupReport] {
@@ -39,7 +41,7 @@ public actor HistoryStore {
 
     @discardableResult
     public func record(_ report: CleanupReport) -> Bool {
-        var reports = all()
+        var reports = all().filter { $0.id != report.id }
         reports.insert(report, at: 0)
         // Bounded so the log cannot grow without limit on a long-lived install.
         if reports.count > 200 { reports.removeLast(reports.count - 200) }
@@ -79,6 +81,8 @@ public actor HistoryStore {
     public func clear() {
         cache = []
         try? FileManager.default.removeItem(at: fileURL)
+        // Or the cleared paths would come back at the next launch.
+        try? FileManager.default.removeItem(at: CleanupJournal(directory: fileURL.deletingLastPathComponent()).fileURL)
     }
 }
 

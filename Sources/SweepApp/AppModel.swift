@@ -256,7 +256,8 @@ final class AppModel {
         phase = .cleaning
         let items = selectedItems
         let executor = CleanupExecutor(
-            safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()))
+            safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()),
+            journal: CleanupJournal())
         let running = RunningApps(
             bundleIDs: Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)))
 
@@ -312,9 +313,10 @@ final class AppModel {
         guard let report = cleanupReport else { return }
         undoTask?.cancel()
         undoSecondsRemaining = 0
-        let result = Restorer().restore(report)
-        undoResult = result
-        refreshStorage()
+        Task {
+            undoResult = await Restorer().restore(report)
+            refreshStorage()
+        }
     }
 
     func dismissUndo() {

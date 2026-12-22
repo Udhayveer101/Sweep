@@ -69,8 +69,10 @@ final class Fixture {
                 try FileManager.default.moveItem(atPath: path, toPath: target)
                 return target
             },
-            remove: { try FileManager.default.removeItem(atPath: $0) }))
+            remove: { try FileManager.default.removeItem(atPath: $0) }), journal: journal)
     }
+
+    var journal: CleanupJournal { CleanupJournal(directory: URL(fileURLWithPath: root + "/.sweep")) }
 
     func context(now: Date = Date(),
                  installed: InstalledApps = InstalledApps(bundleIDs: ["com.example.keep"], names: ["keep"]),

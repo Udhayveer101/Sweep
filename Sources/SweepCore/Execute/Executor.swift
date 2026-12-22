@@ -5,6 +5,7 @@ import Foundation
 public struct CleanupExecutor: Sendable {
     public let safety: SafetyEngine
     let disposal: Disposal
+    let journal: CleanupJournal
     /// Longest the look through one item may take. Running out skips the item.
     var recheckSeconds: TimeInterval = 30
     /// What is in use right now. The public initialiser asks the system; tests inject.
@@ -12,15 +13,16 @@ public struct CleanupExecutor: Sendable {
     /// Test hook: runs after every check has passed, just before the last look at the item.
     var beforeMove: @Sendable (String) throws -> Void = { _ in }
 
-    public init(safety: SafetyEngine) {
-        self.init(safety: safety, disposal: .system)
+    public init(safety: SafetyEngine, journal: CleanupJournal) {
+        self.init(safety: safety, disposal: .system, journal: journal)
         processes = { ProcessSnapshot.current() }
     }
 
     /// Tests inject a disposal so a fixture never lands in the real Trash.
-    init(safety: SafetyEngine, disposal: Disposal) {
+    init(safety: SafetyEngine, disposal: Disposal, journal: CleanupJournal) {
         self.safety = safety
         self.disposal = disposal
+        self.journal = journal
     }
 
     /// The only two ways Sweep makes something go away.
@@ -117,6 +119,8 @@ public struct CleanupExecutor: Sendable {
         var outcomes: [ItemOutcome] = []
         var verified: Int64 = 0
         var cancelled = false
+        let run = UUID()
+        let writer = journal.writer()
         var snapshot: (value: ProcessSnapshot, taken: Date)?
 
         for (index, item) in items.enumerated() {
@@ -156,6 +160,24 @@ public struct CleanupExecutor: Sendable {
             }
 
             let permanent = isPermanent(item)
+            var entry = CleanupJournal.Entry(
+                step: .moving, run: run, path: item.path, displayName: item.displayName,
+                category: item.category.rawValue, bytes: walk.bytes, identity: walk.identity,
+                permanent: permanent)
+            // No record, no move: without one a crash would lose where this went.
+            guard writer?.append(entry) == true else {
+                outcomes.append(ItemOutcome(
+                    path: item.path, displayName: item.displayName, category: item.category,
+                    bytes: item.bytes, status: .skipped,
+                    reason: "Sweep could not write down what it was about to move, so it left this alone."))
+                continue
+            }
+            func finish(_ step: CleanupJournal.Entry.Step, trashPath: String? = nil) {
+                entry.step = step
+                entry.trashPath = trashPath
+                entry.time = Date()
+                _ = writer?.append(entry)
+            }
             do {
                 var trashPath: String?
                 try beforeMove(item.path)
@@ -165,6 +187,7 @@ public struct CleanupExecutor: Sendable {
                         path: item.path, displayName: item.displayName, category: item.category,
                         bytes: item.bytes, status: .skipped,
                         reason: "It was replaced while Sweep was about to remove it."))
+                    finish(.abandoned)
                     continue
                 }
                 if permanent {
@@ -176,25 +199,28 @@ public struct CleanupExecutor: Sendable {
                 // must not be reported as freed space.
                 // Only the same file still there is a failure: an app may already have made a new one.
                 if FS.meta(item.path).map(FS.FileIdentity.init) == walk.identity {
+                    finish(.abandoned)
                     outcomes.append(ItemOutcome(
                         path: item.path, displayName: item.displayName, category: item.category,
                         bytes: item.bytes, status: .failed,
                         reason: "The system reported success but the item is still on disk."))
                 } else {
                     verified += item.bytes
+                    finish(.moved, trashPath: trashPath)
                     outcomes.append(ItemOutcome(
                         path: item.path, displayName: item.displayName, category: item.category,
                         bytes: item.bytes, status: permanent ? .deleted : .trashed,
-                        reason: nil, trashPath: trashPath))
+                        reason: nil, trashPath: trashPath, identity: walk.identity))
                 }
             } catch {
+                finish(.abandoned)
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
                     bytes: item.bytes, status: .failed, reason: Self.explain(error)))
             }
         }
 
-        let report = CleanupReport(started: started, finished: Date(), outcomes: outcomes,
+        let report = CleanupReport(id: run, started: started, finished: Date(), outcomes: outcomes,
                                    verifiedBytesFreed: verified, cancelled: cancelled)
         onEvent(.finished(report))
         return report
@@ -220,8 +246,7 @@ public struct CleanupExecutor: Sendable {
     }
 }
 
-/// Restores items from the Trash. Backs the grace period offered after every cleanup, so a
-/// mistaken run is a single click to undo rather than a Finder expedition.
+/// Restores items from the Trash, straight after a cleanup or later from the history.
 /// (Vault: Improvement Opportunities #2. The highest-value, lowest-risk addition identified.)
 public struct Restorer: Sendable {
     public init() {}
@@ -231,26 +256,47 @@ public struct Restorer: Sendable {
         public var failed: [(path: String, reason: String)] = []
     }
 
-    public func restore(_ report: CleanupReport) -> Result {
+    /// Whether Put Back has anything to work with: the item is still where the cleanup put it.
+    public func canRestore(_ outcome: ItemOutcome) -> Bool {
+        guard outcome.status == .trashed, let trashPath = outcome.trashPath,
+              let meta = FS.meta(trashPath) else { return false }
+        return outcome.identity == nil || outcome.identity == FS.FileIdentity(meta)
+    }
+
+    public func restore(_ report: CleanupReport) async -> Result {
+        await restore(report.outcomes)
+    }
+
+    /// Runs off the caller's actor. Never replaces anything that is already there.
+    public func restore(_ outcomes: [ItemOutcome]) async -> Result {
+        await Task.detached(priority: .userInitiated) { move(outcomes) }.value
+    }
+
+    private func move(_ outcomes: [ItemOutcome]) -> Result {
         var out = Result()
-        for outcome in report.outcomes where outcome.status == .trashed {
+        for outcome in outcomes where outcome.status == .trashed {
+            func fail(_ reason: String) { out.failed.append((outcome.path, reason)) }
             guard let trashPath = outcome.trashPath else {
-                out.failed.append((outcome.path, "Sweep did not record where this went in the Trash."))
+                fail("Sweep did not record where this went in the Trash.")
                 continue
             }
-            guard FS.exists(trashPath) else {
-                out.failed.append((outcome.path, "No longer in the Trash."))
+            guard canRestore(outcome) else {
+                fail("No longer in the Trash.")
                 continue
             }
-            guard !FS.exists(outcome.path) else {
-                out.failed.append((outcome.path, "Something already exists at the original location."))
+            let parent = (outcome.path as NSString).deletingLastPathComponent
+            guard FS.normalize(parent) == FS.lexical(parent) else {
+                fail("The folder it came from is now a link to somewhere else.")
                 continue
             }
-            do {
-                try FileManager.default.moveItem(atPath: trashPath, toPath: outcome.path)
+            try? FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            // One step that fails if anything is in the way, unlike looking first and then moving.
+            if renamex_np(trashPath, outcome.path, UInt32(RENAME_EXCL)) == 0 {
                 out.restored.append(outcome.path)
-            } catch {
-                out.failed.append((outcome.path, CleanupExecutor.explain(error)))
+            } else if errno == EEXIST {
+                fail("Something already exists at the original location.")
+            } else {
+                fail(CleanupExecutor.explain(NSError(domain: NSPOSIXErrorDomain, code: Int(errno))))
             }
         }
         return out

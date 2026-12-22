@@ -237,9 +237,117 @@ struct LockedAndSwappedTests {
                 try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
                 return to
             },
-            remove: { _ in }))
+            remove: { _ in }), journal: f.journal)
         let outcome = executor.run(items: [scanned(target)]).outcomes.first
         #expect(outcome?.status == .trashed)
         #expect(outcome?.trashPath == trash + "/app")
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    var value = 0
+}
+
+@Suite("Undo that survives")
+struct JournalTests {
+
+    private func three(_ f: Fixture) -> [Item] {
+        ["a", "b", "c"].map {
+            f.file("Library/Caches/\($0)/x.bin", bytes: 4096)
+            return scanned(f.root + "/Library/Caches/\($0)")
+        }
+    }
+
+    private func store(_ f: Fixture) -> HistoryStore {
+        HistoryStore(directory: f.journal.fileURL.deletingLastPathComponent())
+    }
+
+    @Test("Killed part way, the next launch offers to put back what had moved")
+    func killed() async throws {
+        let f = Fixture()
+        let items = three(f)
+        let journal = f.journal.fileURL
+        let kept = URL(fileURLWithPath: f.root + "/as-it-was")
+        var executor = f.executor()
+        let count = Counter()
+        executor.beforeMove = { _ in
+            count.value += 1
+            guard count.value == 3 else { return }
+            // What the disk held at the moment of the kill, before the third move.
+            try FileManager.default.copyItem(at: journal, to: kept)
+            throw CancellationError()
+        }
+        _ = executor.run(items: items)
+        try Data(contentsOf: kept).write(to: journal)
+
+        let recovered = await store(f).recoverInterrupted(home: f.root)
+        #expect(recovered.first?.outcomes.map(\.path) == [items[0].path, items[1].path])
+        #expect(await store(f).all().first?.recoverable == true)
+        let back = await Restorer().restore(try #require(recovered.first))
+        #expect(back.restored == [items[0].path, items[1].path])
+        #expect(await store(f).recoverInterrupted(home: f.root).isEmpty)
+    }
+
+    @Test("A torn last line is passed over and the moved item is still found")
+    func tornLine() async throws {
+        let f = Fixture()
+        f.file("Library/Caches/a/x.bin", bytes: 4096)
+        let item = scanned(f.root + "/Library/Caches/a")
+        _ = f.executor().run(items: [item])
+        let whole = try Data(contentsOf: f.journal.fileURL)
+        try whole.dropLast(20).write(to: f.journal.fileURL)
+
+        // A later run appends after the torn line without losing its own first one.
+        f.file("Library/Caches/b/x.bin", bytes: 4096)
+        _ = f.executor().run(items: [scanned(f.root + "/Library/Caches/b")])
+
+        let recovered = await store(f).recoverInterrupted(home: f.root)
+        #expect(recovered.count == 2)
+        #expect(recovered.allSatisfy { $0.outcomes.first?.status == .trashed && $0.recoverable })
+    }
+
+    @Test("A run already in the history is not recovered twice")
+    func alreadyRecorded() async {
+        let f = Fixture()
+        let report = f.executor().run(items: three(f))
+        let history = store(f)
+        await history.record(report)
+        #expect(await history.recoverInterrupted(home: f.root).isEmpty)
+        #expect(await history.all().count == 1)
+    }
+
+    @Test("Nothing is moved when the journal cannot be written")
+    func unwritable() {
+        let f = Fixture()
+        let items = three(f)
+        f.file(".sweep", bytes: 1) // a file where the folder should be
+        let report = f.executor().run(items: items)
+        #expect(report.outcomes.map(\.status) == [.skipped, .skipped, .skipped])
+        #expect(FS.exists(items[0].path))
+    }
+
+    @Test("One item can be put back later from the saved history, and never over another file")
+    func putBackOne() async throws {
+        let f = Fixture()
+        let items = three(f)
+        await store(f).record(f.executor().run(items: items))
+        let saved = try #require(await store(f).all().first?.outcomes)
+
+        let one = await Restorer().restore([saved[1]])
+        #expect(one.restored == [items[1].path])
+        #expect(!Restorer().canRestore(saved[1]))
+        #expect(Restorer().canRestore(saved[0]))
+
+        f.file("Library/Caches/a/new.bin", bytes: 1)
+        let blocked = await Restorer().restore([saved[0]])
+        #expect(blocked.failed.first?.reason.contains("already exists") == true)
+        #expect(FS.exists(items[0].path + "/new.bin"))
+
+        // Something else now has that name in the Trash.
+        let trashed = try #require(saved[2].trashPath)
+        try FileManager.default.removeItem(atPath: trashed)
+        try FileManager.default.createDirectory(atPath: trashed, withIntermediateDirectories: false)
+        let other = await Restorer().restore([saved[2]])
+        #expect(other.restored.isEmpty)
     }
 }

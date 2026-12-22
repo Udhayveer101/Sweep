@@ -307,6 +307,8 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
     /// Set when the item was left alone because something is using it: a bundle identifier or
     /// process name, for "Quit X to clean this".
     public let inUseBy: String?
+    /// The file number of what was moved, so Put Back cannot return something else by mistake.
+    public let identity: FS.FileIdentity?
 
     public var categoryTitle: String { category?.title ?? "Other" }
 
@@ -320,10 +322,12 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         trashPath = try c.decodeIfPresent(String.self, forKey: .trashPath)
         inUseBy = try c.decodeIfPresent(String.self, forKey: .inUseBy)
+        identity = try c.decodeIfPresent(FS.FileIdentity.self, forKey: .identity)
     }
 
     public init(path: String, displayName: String, category: SweepCategory?, bytes: Int64,
-                status: Status, reason: String? = nil, trashPath: String? = nil, inUseBy: String? = nil) {
+                status: Status, reason: String? = nil, trashPath: String? = nil, inUseBy: String? = nil,
+                identity: FS.FileIdentity? = nil) {
         self.path = path
         self.displayName = displayName
         self.category = category
@@ -332,6 +336,7 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         self.reason = reason
         self.trashPath = trashPath
         self.inUseBy = inUseBy
+        self.identity = identity
     }
 }
 
