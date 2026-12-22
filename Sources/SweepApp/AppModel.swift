@@ -23,6 +23,9 @@ final class AppModel {
     var expandedCategory: SweepCategory?
     var scanningCategories: Set<SweepCategory> = []
     private(set) var scanProgress = ScanProgress()
+    /// Rows of this scan left out because the user chose Never Show This.
+    private(set) var hiddenByChoice: [SweepCategory: Int] = [:]
+    var neverShown: Int { hiddenByChoice.values.reduce(0, +) }
     var cleanupProgress: (completed: Int, total: Int, current: String)?
     var problem: Problem?
     var settings: Settings
@@ -74,6 +77,10 @@ final class AppModel {
         settings = loaded.settings
         settingsNeedReview = loaded.needsReview
         settingsProblem = loaded.problem
+        protection.trustRules = { [weak self] in
+            guard let self else { return [] }
+            return TrustControls.active(settings.trustRules, needsReview: settingsNeedReview)
+        }
         protection.onQuarantined = { [weak self] paths in
             guard let self, let removed = report?.remove(under: paths) else { return }
             for item in removed { selection.set(item, to: false) }
@@ -197,6 +204,7 @@ final class AppModel {
         selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
+        hiddenByChoice = [:]
         expandedCategory = nil
         problem = nil
 
@@ -222,10 +230,13 @@ final class AppModel {
                 }
                 // A cancelled scan returns what it had, which must not appear as the results.
                 guard !Task.isCancelled, run == scanRun else { return }
-                self.report = report
-                selection = ItemSelection(report.allItems.filter(\.autoSelected))
+                // Before anything is selected, so nothing hidden can be cleaned.
+                let shown = NeverShow.apply(settings, needsReview: settingsNeedReview, to: report)
+                self.report = shown.report
+                hiddenByChoice = NeverShow.hidden(from: report.allItems, to: shown.report.allItems)
+                selection = ItemSelection(shown.report.allItems.filter(\.autoSelected))
                 // Whatever the user was reading stays open.
-                expandedCategory = expandedCategory ?? report.categories.first { !$0.items.isEmpty }?.category
+                expandedCategory = expandedCategory ?? shown.report.categories.first { !$0.items.isEmpty }?.category
                 phase = .results
             } catch {
                 guard !Task.isCancelled, run == scanRun else { return }
@@ -244,7 +255,9 @@ final class AppModel {
             break
         case .finished(let result):
             scanningCategories.remove(result.category)
-            scanProgress.add(result)
+            let shown = NeverShow.apply(settings, needsReview: settingsNeedReview, to: result)
+            hiddenByChoice.merge(NeverShow.hidden(from: result.items, to: shown.items)) { _, new in new }
+            scanProgress.add(shown)
         }
     }
 
@@ -283,6 +296,23 @@ final class AppModel {
     func setSelection(for category: SweepCategory, selected: Bool) {
         guard phase == .results else { return }
         for item in items(in: category) { selection.set(item, to: selected) }
+    }
+
+    /// Saves the row's path and takes it out of the results. The row stays if that fails.
+    func neverShow(_ item: Item) {
+        guard phase == .results, !settingsNeedReview, let report else { return }
+        let before = settings.neverShow
+        settings.neverShow = NeverShow.adding(item.path, to: before)
+        guard saveSettings() else {
+            settings.neverShow = before
+            return
+        }
+        let shown = NeverShow.apply(settings, needsReview: false, to: report)
+        let kept = Set(shown.report.allItems.map(\.id))
+        for gone in report.allItems where !kept.contains(gone.id) { selection.set(gone, to: false) }
+        previewURL = nil
+        self.report = shown.report
+        hiddenByChoice.merge(NeverShow.hidden(from: report.allItems, to: shown.report.allItems), uniquingKeysWith: +)
     }
 
     func clearSelection() { selection = ItemSelection() }
@@ -452,12 +482,24 @@ final class AppModel {
         saveSettings()
     }
 
-    func saveSettings() {
+    @discardableResult
+    func saveSettings() -> Bool {
         // While the list is unconfirmed the unreadable file stays as it is; confirming saves.
-        guard !settingsNeedReview else { return }
-        if !settings.save(to: Settings.defaultURL) {
-            problem = .settingsNotSaved
+        guard !settingsNeedReview else { return false }
+        if settings.save(to: Settings.defaultURL) { return true }
+        problem = .settingsNotSaved
+        return false
+    }
+
+    /// The row stays listed unless the rule was saved.
+    func trust(_ rule: TrustRule, hiding finding: Finding) {
+        let before = settings.trustRules
+        settings.trustRules = TrustControls.adding(rule, to: before)
+        guard saveSettings() else {
+            settings.trustRules = before
+            return
         }
+        protection.dismiss(finding)
     }
 
     /// The user has reviewed the protected list after the settings file could not be read.

@@ -9,6 +9,7 @@ extension ProtectionModel {
         ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
                                 xprotect: xprotect, selfProblem: selfProblem != nil,
                                 rulesFailed: !ruleSetProblems.isEmpty)
+            .noting(review: report)
     }
 }
 
@@ -357,6 +358,9 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                if !model.protection.waitingRules.isEmpty || model.protection.approvalNote != nil {
+                    RuleApprovalSection()
+                }
                 if let report = model.protection.report {
                     let verdict = model.protection.verdict(for: report)
                     if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
@@ -375,6 +379,9 @@ struct ProtectionDetailView: View {
                         ForEach(ProtectionVerdict.systemLines(model.protection.system,
                                                               xprotect: model.protection.xprotect),
                                 id: \.self) { Text($0).font(.callout) }
+                        Text(ProtectionVerdict.profilesLimit)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if ProtectionVerdict.advisesAfterAHit(flagged: model.protection.threatPaths.count,
@@ -389,6 +396,16 @@ struct ProtectionDetailView: View {
                             FindingRow(finding: finding, expanded: $expanded)
                         }
                     }
+                }
+                if let review = model.protection.report?.review, !review.isEmpty {
+                    Section("Worth a look") {
+                        Text("Sweep does not call these threats. Whether each one belongs on your Mac is for you to judge.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(review) { ReviewRow(finding: $0) }
+                    }
+                }
+                if let comparison = model.protection.comparison {
+                    SinceLastCheckSection(comparison: comparison)
                 }
                 let unchecked = model.protection.findings.filter { $0.threat == .unknown }
                 if !unchecked.isEmpty {
@@ -478,6 +495,91 @@ struct ProtectionListSections: View {
     }
 }
 
+/// Rule files Sweep will not use until the user approves them.
+struct RuleApprovalSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var pending: RuleApproval.File?
+
+    var body: some View {
+        Section("Rule files not used") {
+            ForEach(model.protection.waitingRules) { file in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name)
+                        Text(file.reason).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Approve…") { pending = file }
+                        .accessibilityLabel("Approve \(file.name)")
+                }
+            }
+            if let note = model.protection.approvalNote {
+                Text(note).font(.callout)
+            }
+        }
+        .confirmationDialog("Approve this rule file?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { file in
+            Button("Approve") { Task { await model.protection.approve(file) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { file in
+            Text(RuleApproval.question(for: file))
+        }
+    }
+}
+
+/// What changed since the check before this one.
+struct SinceLastCheckSection: View {
+    let comparison: SinceLastCheck
+    @State private var expanded = false
+
+    var body: some View {
+        Section("Since the last check") {
+            if let problem = comparison.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if !comparison.note.isEmpty {
+                Text(comparison.note).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if !comparison.rows.isEmpty {
+                DisclosureGroup("\(comparison.rows.count) change(s)", isExpanded: $expanded) {
+                    ForEach(comparison.rows) { row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.title).font(.callout.weight(.medium))
+                            ForEach([row.path, row.program.map { "Runs \($0)" }].compactMap { $0 }, id: \.self) {
+                                Text($0).font(.callout).foregroundStyle(.tertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Something the report-only checks noticed. Nothing to tick and nothing to quarantine.
+struct ReviewRow: View {
+    @Environment(AppModel.self) private var model
+    let finding: Finding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(finding.displayName).font(.body.weight(.medium))
+            Text(finding.path)
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            ForEach(Array(finding.signals.enumerated()), id: \.offset) { _, signal in
+                Text(signal.detail).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Reveal in Finder") { model.protection.reveal(finding.path) }
+                .buttonStyle(.link).font(.callout)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 /// One finding, with its evidence available in a click.
 ///
 /// Every row can answer "why was this flagged?": the malware analogue of the cleanup side's
@@ -486,6 +588,8 @@ struct FindingRow: View {
     @Environment(AppModel.self) private var model
     let finding: Finding
     @Binding var expanded: UUID?
+    @State private var offer: TrustRule.Offer?
+    @State private var question: TrustControls.Question?
 
     private var isExpanded: Bool { expanded == finding.id }
 
@@ -533,6 +637,18 @@ struct FindingRow: View {
                 Button("Reveal in Finder") { model.protection.reveal(finding.path) }
                     .buttonStyle(.link)
                     .font(.callout)
+                if TrustControls.offers(for: finding, needsReview: model.settingsNeedReview) {
+                    if let rule = offer?.item {
+                        Button("Trust This Item…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                    if let rule = offer?.developer {
+                        Button("Trust This Developer…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                }
                 if let pid = finding.runningPID {
                     Text("Running now (pid \(pid))")
                         .font(.callout)
@@ -573,6 +689,20 @@ struct FindingRow: View {
             }
         }
         .padding(.vertical, 4)
+        // Reads the signature and contents, so off the main actor.
+        .task(id: finding.id) {
+            guard finding.threat.isThreat else { return }
+            let finding = finding
+            offer = await Task.detached { TrustRule.offer(for: finding) }.value
+        }
+        .confirmationDialog(question?.title ?? "",
+                            isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            presenting: question) { question in
+            Button("Trust") { model.trust(question.rule, hiding: finding) }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text(question.message)
+        }
     }
 }
 

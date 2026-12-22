@@ -414,6 +414,12 @@ struct ResultsView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
+            if let note = NeverShow.note(hidden: model.neverShown) {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
             if let line = model.report?.hiddenLine {
                 Text(line)
                     .font(.callout)
@@ -446,6 +452,7 @@ struct ResultsView: View {
 }
 
 struct EmptyResultsView: View {
+    @Environment(AppModel.self) private var model
     let report: ScanReport
 
     var body: some View {
@@ -454,10 +461,9 @@ struct EmptyResultsView: View {
             Image(systemName: report.checkedEverything ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.system(size: 40, weight: .light))
                 .foregroundStyle(report.checkedEverything ? .green : .orange)
-            Text(report.checkedEverything ? "Nothing worth cleaning" : "Not everything could be checked").font(.title2)
-            Text(report.checkedEverything
-                 ? "Sweep looked in every location it covers and found nothing it would recommend removing. That is a good result, not an error."
-                 : "Sweep found nothing to remove in what it could read. It does not know what is in the rest.")
+            let words = NeverShow.emptyResults(checkedEverything: report.checkedEverything, hidden: model.neverShown)
+            Text(words.title).font(.title2)
+            Text(words.detail)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -589,6 +595,9 @@ struct CategoryRow: View {
     private var subtitle: String {
         if result.failure != nil { return "Could not be scanned" }
         if result.wasBlocked && result.items.isEmpty { return "Blocked by macOS" }
+        if result.items.isEmpty && result.readInFull && model.hiddenByChoice[result.category] != nil {
+            return "All hidden by you"
+        }
         if result.items.isEmpty { return result.readInFull ? "Nothing found" : "Could not check all of it" }
         let selected = result.items.filter { model.selection.contains($0.id) }.count
         let unread = result.readInFull ? "" : ", some not checked"
@@ -661,6 +670,9 @@ struct ItemList: View {
                 } else if result?.failure != nil {
                     ContentUnavailableView("Could not check this", systemImage: "exclamationmark.triangle",
                                            description: Text("The scan of this category did not finish. Scan again."))
+                } else if let hidden = NeverShow.emptied(hidden: model.hiddenByChoice[category] ?? 0,
+                                                       readInFull: result?.readInFull != false) {
+                    ContentUnavailableView("Nothing to show here", systemImage: "eye.slash", description: Text(hidden))
                 } else if result?.readInFull == false {
                     ContentUnavailableView("Not everything here could be checked", systemImage: "exclamationmark.triangle",
                                            description: Text("Sweep found nothing in what it could read. It does not know what is in the rest."))
@@ -843,6 +855,12 @@ struct ItemRow: View {
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.path, forType: .string)
+            }
+            // The Trash is emptied from here, so nothing in it is hidden.
+            if model.phase == .results && item.category != .trash {
+                Divider()
+                Button("Never Show This") { model.neverShow(item) }
+                    .disabled(model.settingsNeedReview)
             }
         }
     }
@@ -1230,6 +1248,49 @@ struct SettingsView: View {
                         }
                     }
                     Button("Add…") { model.addProtectedPath() }
+                }
+                if let rules = model.settings.trustRules, !rules.isEmpty {
+                    Section("Trusted") {
+                        Text("Sweep does not list these. Removing one takes effect at the next check.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(rules) { rule in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rule.name)
+                                    Text(TrustControls.scope(of: rule))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.trustRules?.removeAll { $0.id == rule.id }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Stop trusting \(rule.name), \(TrustControls.scope(of: rule))")
+                            }
+                        }
+                    }
+                }
+                if let hidden = model.settings.neverShow, !hidden.isEmpty {
+                    Section("Never shown") {
+                        Text("Sweep does not list these. Removing one lists it again at the next scan.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(hidden, id: \.self) { path in
+                            HStack {
+                                Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.neverShow?.removeAll { $0 == path }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Show \(path) again")
+                            }
+                        }
+                    }
                 }
                 FeedKeySection()
                 Section("Updates") {

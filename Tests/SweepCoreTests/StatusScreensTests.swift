@@ -188,6 +188,21 @@ struct SystemProtectionTests {
             .headline.contains("No known threats"))
     }
 
+    @Test("Entries worth a look stop a clean headline without being called threats")
+    func review() {
+        var noted = report()
+        noted.review = [Finding(path: "/a", displayName: "a", bytes: 1, threat: .unknown, confidence: .low,
+                                signals: [], persistence: nil)]
+        let verdict = ProtectionVerdict.judge(report: noted, system: allOn, xprotect: rules()).noting(review: noted)
+        #expect(verdict.level == .partial && verdict.headline == "1 item(s) worth a look")
+        #expect(noted.threats.isEmpty)
+        // A warning is not softened, and nothing changes without entries.
+        let off = ProtectionVerdict.judge(report: noted, flagged: 1, system: allOn, xprotect: rules())
+        #expect(off.noting(review: noted) == off)
+        let clean = ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules())
+        #expect(clean.noting(review: report()) == clean)
+    }
+
     @Test("Quarantining everything found does not turn the result clean")
     func handled() {
         let verdict = ProtectionVerdict.judge(report: report(), flagged: 2, system: allOn, xprotect: rules())
