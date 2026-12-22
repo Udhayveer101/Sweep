@@ -194,6 +194,7 @@ final class AppModel {
         selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
+        expandedCategory = nil
         problem = nil
 
         let context = makeContext()
@@ -220,7 +221,8 @@ final class AppModel {
                 guard !Task.isCancelled, run == scanRun else { return }
                 self.report = report
                 selection = ItemSelection(report.allItems.filter(\.autoSelected))
-                expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
+                // Whatever the user was reading stays open.
+                expandedCategory = expandedCategory ?? report.categories.first { !$0.items.isEmpty }?.category
                 phase = .results
             } catch {
                 guard !Task.isCancelled, run == scanRun else { return }
@@ -247,6 +249,8 @@ final class AppModel {
         scanTask?.cancel()
         scanRun += 1
         if startedProtection { protection.cancel() }
+        previewURL = nil
+        expandedCategory = nil
         phase = .idle
     }
 
@@ -269,16 +273,19 @@ final class AppModel {
     // MARK: - Selection
 
     func toggle(_ item: Item) {
+        guard phase == .results else { return }
         selection.set(item, to: !selection.contains(item.id))
     }
 
     func setSelection(for category: SweepCategory, selected: Bool) {
+        guard phase == .results else { return }
         for item in items(in: category) { selection.set(item, to: selected) }
     }
 
     func clearSelection() { selection = ItemSelection() }
 
     func selectRecommended() {
+        guard phase == .results else { return }
         selection = ItemSelection((report?.allItems ?? []).filter(\.autoSelected))
     }
 

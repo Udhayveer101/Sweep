@@ -35,3 +35,23 @@ struct ShownOnlyWordingTests {
         #expect(!selection.confirmMessage.contains("every device"))
     }
 }
+
+@Suite("Opening a category during a scan")
+struct ScanProgressListTests {
+    @Test("A finished category lists what the report would, not what is inside another")
+    func listed() {
+        func item(_ path: String, _ category: SweepCategory, _ bytes: Int64) -> Item {
+            Item(category: category, path: path, displayName: path, bytes: bytes, modified: Date(),
+                 risk: .safe, rationale: [])
+        }
+        var progress = ScanProgress()
+        progress.add(CategoryResult(category: .largeOldFiles, items: [item("/x/a/b", .largeOldFiles, 4)]))
+        #expect(progress.result(for: .largeOldFiles)?.items.count == 1)
+        progress.add(CategoryResult(category: .userCaches,
+                                    items: [item("/x/c", .userCaches, 1), item("/x/a", .userCaches, 10)]))
+        #expect(progress.result(for: .largeOldFiles)?.items.isEmpty == true)
+        #expect(progress.result(for: .userCaches)?.items.map(\.path) == ["/x/a", "/x/c"])
+        #expect(progress.totalBytes == 11)
+        #expect(progress.result(for: .trash) == nil)
+    }
+}

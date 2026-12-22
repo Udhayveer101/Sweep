@@ -128,16 +128,24 @@ public actor ScanOrchestrator {
 /// What the finished scanners have found so far, for the scanning screen.
 public struct ScanProgress: Sendable {
     private var results: [CategoryResult] = []
+    private var shown: [CategoryResult] = []
 
     public init() {}
 
     public mutating func add(_ result: CategoryResult) {
         results.append(result)
-        totalBytes = ScanOrchestrator.deduplicate(results).reduce(0) { $0 + $1.totalBytes }
+        // In the scanners' order, as the report does it, so a folder found twice is listed
+        // where it will end up.
+        let order = defaultScanners.map(\.category)
+        results.sort { order.firstIndex(of: $0.category) ?? order.count < order.firstIndex(of: $1.category) ?? order.count }
+        shown = RecommendationEngine().apply(to: ScanOrchestrator.deduplicate(results))
+        totalBytes = shown.reduce(0) { $0 + $1.totalBytes }
     }
 
+    /// What a finished category holds so far. It can still change: the overlap check needs every
+    /// category, so this is only for looking at.
     public func result(for category: SweepCategory) -> CategoryResult? {
-        results.first { $0.category == category }
+        shown.first { $0.category == category }
     }
 
     /// Counted the way the report counts it, so a folder found twice is not added twice. Kept,

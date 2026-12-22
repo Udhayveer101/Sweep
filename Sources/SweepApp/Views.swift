@@ -253,19 +253,51 @@ struct ScanningView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let category = model.expandedCategory, model.scanProgress.result(for: category) != nil {
+            opened(category)
+        } else {
+            progress
+        }
+    }
+
+    /// A finished category, to look at while the others are still being scanned.
+    private func opened(_ category: SweepCategory) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("Back to Scan") { model.expandedCategory = nil }
+                    .keyboardShortcut(.cancelAction)
+                ProgressView().controlSize(.small)
+                Text("Still scanning, so this list can change. You can choose what to clean when the scan finishes.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Cancel Scan", role: .cancel) { model.cancelScan() }
+            }
+            .padding(12)
+            Divider()
+            ItemList(category: category)
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 20) {
             Spacer()
             ProgressView()
                 .controlSize(.large)
             Text("Looking through your home folder…")
                 .font(.title3)
-            Text("Nothing is deleted during a scan.")
+            Text("Nothing is deleted during a scan. Open a finished category to look through it.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(SweepCategory.allCases, id: \.self) { category in
-                    ScanningRow(category: category)
+                    Button { model.expandedCategory = category } label: {
+                        ScanningRow(category: category).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.scanProgress.result(for: category) == nil)
                 }
             }
             .frame(width: 360)
@@ -325,6 +357,7 @@ struct ScanningRow: View {
                 Text(summary(result))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }
         .font(.callout)
@@ -564,10 +597,16 @@ struct ItemList: View {
     @State private var order = ItemOrder.suggested
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// While the scan runs the list comes from its progress and is for looking at only.
+    private var result: CategoryResult? {
+        model.phase == .scanning ? model.scanProgress.result(for: category) : model.result(for: category)
+    }
+    private var items: [Item] { result?.items ?? [] }
+
     var body: some View {
         HStack(spacing: 0) {
             column
-            if let item = model.items(in: category).first(where: { $0.id == inspected }) {
+            if let item = items.first(where: { $0.id == inspected }) {
                 Divider()
                 ItemInspector(item: item) { inspected = nil }
                     .frame(width: 270)
@@ -579,7 +618,7 @@ struct ItemList: View {
 
     @ViewBuilder private var column: some View {
         @Bindable var model = model
-        let result = model.result(for: category)
+        let result = result
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(category.title).font(.title.weight(.semibold))
@@ -607,7 +646,7 @@ struct ItemList: View {
 
             Divider()
 
-            if model.items(in: category).isEmpty {
+            if items.isEmpty {
                 if result?.wasBlocked == true {
                     BlockedRootNotice(roots: result?.unreadableRoots ?? [])
                 } else if result?.failure != nil {
@@ -621,7 +660,7 @@ struct ItemList: View {
                                            description: Text("Sweep checked this category and found nothing."))
                 }
             } else {
-                let all = model.items(in: category)
+                let all = items
                 let shown = order.arrange(all, search: search)
                 HStack(spacing: 8) {
                     TextField("Search this list", text: $search)
@@ -650,7 +689,7 @@ struct ItemList: View {
                 .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: order)
                 .listStyle(.inset)
                 .onKeyPress(.space) {
-                    guard let item = model.items(in: category).first(where: { $0.id == highlighted })
+                    guard let item = items.first(where: { $0.id == highlighted })
                     else { return .ignored }
                     model.quickLook(item)
                     return .handled
@@ -715,8 +754,8 @@ struct ItemRow: View {
         let flagged = model.isFlagged(item)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if item.displayOnly == true {
-                    // Sweep never removes these, so there is nothing to tick.
+                if item.displayOnly == true || model.phase != .results {
+                    // Nothing to tick: Sweep never removes these, or the scan is not finished.
                     Color.clear.frame(width: 14, height: 14).accessibilityHidden(true)
                 } else {
                     Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
