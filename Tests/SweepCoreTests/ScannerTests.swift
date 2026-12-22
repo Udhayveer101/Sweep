@@ -87,8 +87,8 @@ struct ScannerTests {
 
         let gone = result.items.first { $0.displayName == "com.example.gone" }
         let wibble = result.items.first { $0.displayName == "Wibble" }
-        #expect(gone?.attribution == .exactBundleID)
-        #expect(gone?.risk == .safe)
+        #expect(gone?.attribution == .pathConvention)
+        #expect(gone?.risk == .review)            // no declared owner, and no way to check elsewhere
         #expect(wibble?.attribution == .nameHeuristic)
         #expect(wibble?.risk == .review, "a name-only match must never be pre-selected")
     }

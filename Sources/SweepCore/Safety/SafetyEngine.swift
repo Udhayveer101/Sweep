@@ -389,10 +389,32 @@ public struct SafetyEngine: Sendable {
         FS.Watch(isProtectedName: { Self.isProtectedName($0) }, isUserDataName: { Self.isMediaLibrary($0) })
     }
 
-    private func measureContents(of path: String) -> FS.Aggregate? {
+    /// For a removed app's data, databases, disks and wallets count as user data too. Caches are
+    /// full of databases, so no other category looks for them.
+    public func contentsWatch(for category: SweepCategory) -> FS.Watch {
+        var watch = contentsWatch
+        if category == .appLeftovers {
+            watch.isUserDataName = { Self.isMediaLibrary($0) || Self.isDataName($0) }
+        }
+        return watch
+    }
+
+    static let dataExtensions: Set<String> = [
+        "sqlite", "sqlite3", "sqlitedb", "db", "realm", "ldb", "kdbx", "wallet",
+        "vm", "vmdk", "vdi", "vhd", "vhdx", "qcow2", "raw", "img", "dsk", "pvm", "vmwarevm", "utm",
+        "sparsebundle", "sparseimage",
+    ]
+
+    static func isDataName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return dataExtensions.contains((lower as NSString).pathExtension)
+            || lower.hasPrefix("wallet") || lower == "indexeddb"
+    }
+
+    private func measureContents(of path: String, watch: FS.Watch? = nil) -> FS.Aggregate? {
         guard FS.meta(path)?.isDirectory == true else { return nil }
         return FS.aggregate(path, limits: FS.WalkLimits(maxDepth: 512, maxEntries: 2_000_000, maxSeconds: 60),
-                            watch: contentsWatch)
+                            watch: watch ?? contentsWatch)
     }
 
     static func sawEverything(_ walk: FS.Aggregate) -> Bool {
@@ -516,7 +538,8 @@ public struct SafetyEngine: Sendable {
         attribution: Attribution?,
         now: Date = Date(),
         runningApps: RunningApps = .none,
-        contents: FS.Aggregate? = nil
+        contents: FS.Aggregate? = nil,
+        doubt: String? = nil
     ) -> Verdict {
         func refused(_ refusal: Refusal) -> Verdict {
             Verdict(risk: .protected, confidence: .high,
@@ -524,7 +547,7 @@ public struct SafetyEngine: Sendable {
         }
         if let refusal = pathRefusal(of: path, runningApps: runningApps) { return refused(refusal) }
         // A scanner passes the walk it already did with `contentsWatch`.
-        let contents = contents ?? measureContents(of: FS.normalize(path))
+        let contents = contents ?? measureContents(of: FS.normalize(path), watch: contentsWatch(for: category))
         if contents?.protectedInside != nil { return refused(.containsProtected) }
 
         let confidence = evidence.confidence(for: category)
@@ -533,11 +556,27 @@ public struct SafetyEngine: Sendable {
         let ageDays = evidence.daysSinceModified(now: now)
         // Reasons that keep an item from being pre-selected, whatever its category.
         var holds: [Rationale] = []
+        // Only the leftover scanner passes this: it could not show the owner is gone.
+        if let doubt {
+            holds.append(Rationale(rule: "May still be in use", detail: doubt))
+        }
+        // Without a Spotlight record there is no open date to rule out, only a write time.
+        if category == .appLeftovers && evidence.metadataUnavailable {
+            holds.append(Rationale(rule: "No usage record",
+                                   detail: "Spotlight has nothing on this folder, so Sweep cannot tell that nothing uses it."))
+        }
         if isSynced(path) {
             holds.append(Rationale(rule: "Synced with iCloud", detail: "Deleting it removes it on all devices."))
         }
-        if Self.isMediaLibrary(path) || contents?.userDataInside != nil {
+        // A walk never tests the name of its own root.
+        let data = contents?.userDataInside
+            ?? (category == .appLeftovers && Self.isDataName((path as NSString).lastPathComponent) ? path : nil)
+        if Self.isMediaLibrary(path) || data.map(Self.isMediaLibrary) == true {
             holds.append(Rationale(rule: "Media library", detail: "A project or media library is your own work."))
+        } else if data != nil {
+            holds.append(Rationale(
+                rule: "Holds your data",
+                detail: "There is a database, virtual disk or wallet here. Reinstalling the app would not bring it back."))
         }
         if isProfileCache(path) {
             holds.append(Rationale(rule: "Inside an app profile", detail: "Quit the app before removing this."))
@@ -591,9 +630,9 @@ public struct SafetyEngine: Sendable {
                                "Could not determine which app this belonged to, so Sweep will not act on it.")
             }
             rationale.insert(Rationale(rule: "Attribution", detail: attributionDetail(attribution)), at: 0)
-            if attribution == .nameHeuristic {
+            if attribution != .exactBundleID {
                 return verdict(.review, "Weak match",
-                               "Matched by folder name only. That is too weak to select a deletion for you.")
+                               "Nothing says for certain which app this belonged to, so Sweep does not select it.")
             }
             if ageDays < threshold {
                 return verdict(.review, "Recently written",

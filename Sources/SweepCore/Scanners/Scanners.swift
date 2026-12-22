@@ -4,25 +4,31 @@ import Foundation
 
 extension ScanContext {
     /// Measures a candidate path, gathers macOS usage evidence for it, and runs both through
-    /// the safety engine. Returns nil when the path vanished or the engine refuses it outright.
+    /// the safety engine. Returns nil when the path vanished, the engine refuses it outright, or it is
+    /// not the user's to remove, which is counted as hidden.
     func makeItem(path: String,
                   category: SweepCategory,
                   displayName: String? = nil,
                   attribution: Attribution? = nil,
                   owningBundleID: String? = nil,
-                  into skipped: inout [SkipRecord]) -> Item? {
-        guard FS.exists(path) else {
-            skipped.append(SkipRecord(path: path, reason: .vanished))
+                  doubt: String? = nil,
+                  into result: inout CategoryResult) -> Item? {
+        guard let meta = FS.meta(path) else {
+            result.skipped.append(SkipRecord(path: path, reason: .vanished))
             return nil
         }
-        if FS.isSymlink(path) {
-            skipped.append(SkipRecord(path: path, reason: .symlink))
+        if meta.isSymlink {
+            result.skipped.append(SkipRecord(path: path, reason: .symlink))
             return nil
         }
         // Before measuring, so a protected folder is never opened.
         if safety.pathRefusal(of: path, runningApps: runningApps) != nil { return nil }
-        let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch)
-        skipped.append(contentsOf: agg.skipped)
+        if !mayOffer(meta) {
+            hide(path, into: &result)
+            return nil
+        }
+        let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: category))
+        result.skipped.append(contentsOf: agg.skipped)
         guard agg.bytes > 0 else { return nil }
 
         // Reuse the newest modification date the size walk already computed rather than
@@ -34,7 +40,7 @@ extension ScanContext {
 
         let verdict = safety.classify(
             path: path, category: category, evidence: evidence, bytes: agg.bytes,
-            attribution: attribution, now: now, runningApps: runningApps, contents: agg)
+            attribution: attribution, now: now, runningApps: runningApps, contents: agg, doubt: doubt)
         guard verdict.risk != .protected else { return nil }
 
         return Item(category: category,
@@ -51,6 +57,20 @@ extension ScanContext {
                     owningBundleID: bundleID,
                     attribution: attribution,
                     measured: Item.Measurement(agg))
+    }
+
+    /// Another user's files, and what System Integrity Protection guards, could not be removed.
+    func mayOffer(_ meta: FS.Meta) -> Bool { meta.owner == userID && !meta.isRestricted }
+
+    /// Counts something Sweep will not offer, for the one collapsed line on screen.
+    func hide(_ path: String, into result: inout CategoryResult) {
+        // Before measuring, so a protected folder is never opened.
+        guard !FS.isSymlink(path), safety.pathRefusal(of: path) == nil else { return }
+        let walk = FS.aggregate(path, limits: limits, watch: safety.contentsWatch)
+        // Something that could not be read is still counted, at whatever size was seen.
+        guard walk.bytes > 0 || walk.truncated else { return }
+        result.hiddenCount += 1
+        result.hiddenBytes += walk.bytes
     }
 
     /// Lists a scanner root, recording an unreadable root distinctly from an empty one.
@@ -76,6 +96,23 @@ let developerOwnedCacheNames: Set<String> = [
     "CocoaPods", "org.swift.swiftpm", "Homebrew", "com.apple.dt.Xcode", "node-gyp", "Yarn", "pip",
 ]
 
+/// Plain-named folders that belong to macOS itself. Lowercased.
+let appleFolderNames: Set<String> = Set([
+    "AccessibilityUIServer", "AddressBook", "Animoji", "App Store", "Apple", "appplaceholdersyncd",
+    "AskPermission", "Automator", "CallHistoryDB", "CallHistoryTransactions", "CampoUIInternal",
+    "CloudDocs", "CloudKit", "contactsd", "ControlCenter", "DifferentialPrivacy", "DiskImages", "Dock",
+    "FaceTime", "FamilyCircle", "familycircled", "FamilySettings", "FileProvider", "GeoServices",
+    "homeenergyd", "icdd", "iCloud", "icloudmailagent", "identityservicesd", "IDSN",
+    "iLifeMediaBrowser", "Instruments", "IntelligenceFlow", "Knowledge", "locationaccessstored",
+    "Music", "networkserviceproxy", "PassKit", "privatecloudcomputed", "Spotlight", "stickersd", "tipsd",
+].map { $0.lowercased() })
+
+/// Apple's own, including shared containers like `group.com.apple.notes`.
+func isApples(_ name: String) -> Bool {
+    let lower = name.lowercased()
+    return ".\(lower)".contains(".com.apple.") || appleFolderNames.contains(lower)
+}
+
 // MARK: - Caches
 
 public struct CacheScanner: CleanupScanner {
@@ -88,10 +125,15 @@ public struct CacheScanner: CleanupScanner {
             if Task.isCancelled { return result }
             let name = (entry as NSString).lastPathComponent
             if developerOwnedCacheNames.contains(name) { continue }
+            // Background services never show as running apps, so their caches are not offered.
+            if isApples(name) {
+                ctx.hide(entry, into: &result)
+                continue
+            }
             let match = ctx.installed.attribute(folderName: name)
             if let item = ctx.makeItem(path: entry, category: category,
                                        attribution: match.attribution,
-                                       owningBundleID: match.bundleID, into: &result.skipped) {
+                                       owningBundleID: match.bundleID, into: &result) {
                 result.items.append(item)
             }
         }
@@ -112,7 +154,7 @@ public struct LogScanner: CleanupScanner {
             let match = ctx.installed.attribute(folderName: (entry as NSString).lastPathComponent)
             if let item = ctx.makeItem(path: entry, category: category,
                                        attribution: match.attribution,
-                                       owningBundleID: match.bundleID, into: &result.skipped) {
+                                       owningBundleID: match.bundleID, into: &result) {
                 result.items.append(item)
             }
         }
@@ -132,7 +174,7 @@ public struct TrashScanner: CleanupScanner {
         // that as "nothing found" would tell the user their Trash is empty when it is not.
         for entry in ctx.rootChildren(ctx.path(".Trash"), into: &result) {
             if Task.isCancelled { return result }
-            if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+            if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
         }
@@ -155,6 +197,10 @@ public struct DeveloperJunkScanner: CleanupScanner {
         ("Library/Caches/CocoaPods", "CocoaPods cache", false),
         ("Library/Caches/org.swift.swiftpm", "Swift Package Manager cache", false),
         ("Library/Caches/Homebrew", "Homebrew download cache", false),
+        ("Library/Caches/com.apple.dt.Xcode", "Xcode cache", false),
+        ("Library/Caches/pip", "pip cache", false),
+        ("Library/Caches/Yarn", "Yarn cache", false),
+        ("Library/Caches/node-gyp", "node-gyp headers", false),
         (".npm/_cacache", "npm cache", false),
         (".gradle/caches", "Gradle cache", false),
         (".cargo/registry/cache", "Cargo registry cache", false),
@@ -174,13 +220,16 @@ public struct DeveloperJunkScanner: CleanupScanner {
                     let name = (entry as NSString).lastPathComponent
                     if let item = ctx.makeItem(path: entry, category: category,
                                                displayName: "\(loc.label): \(name)",
-                                               attribution: .pathConvention, into: &result.skipped) {
+                                               attribution: .pathConvention, into: &result) {
                         result.items.append(item)
                     }
                 }
             } else if let item = ctx.makeItem(path: root, category: category,
                                               displayName: loc.label,
-                                              attribution: .pathConvention, into: &result.skipped) {
+                                              attribution: .pathConvention,
+                                              // So an open Xcode keeps its cache.
+                                              owningBundleID: loc.relative.hasSuffix("com.apple.dt.Xcode")
+                                                  ? "com.apple.dt.Xcode" : nil, into: &result) {
                 result.items.append(item)
             }
         }
@@ -202,7 +251,7 @@ public struct InstallerScanner: CleanupScanner {
             for entry in ctx.rootChildren(ctx.path(folder), into: &result) {
                 if Task.isCancelled { return result }
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()) else { continue }
-                if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+                if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }
             }
@@ -230,7 +279,7 @@ public struct LeftoverScanner: CleanupScanner {
 
     /// Vendor prefixes that belong to the OS itself or to frameworks with no user-visible app.
     /// Reporting these as "leftovers" would be a false positive with real consequences.
-    static let systemPrefixes = ["com.apple.", "com.microsoft.autoupdate", "CrashReporter", "MobileSync"]
+    static let systemPrefixes = ["com.microsoft.autoupdate", "CrashReporter", "MobileSync"]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
@@ -250,15 +299,21 @@ public struct LeftoverScanner: CleanupScanner {
                 // The folder name is a hint, not the answer: a container records the bundle
                 // identifier that actually owns it, which survives renames and UUID-named folders.
                 let declared = ContainerMetadata.owningBundleID(ofContainerAt: entry)
+                // Hidden files are not an app's folder. A UUID-named container whose owner macOS
+                // will not let Sweep read is somebody's, often an installed iPhone app's.
+                if folderName.hasPrefix(".") || (declared == nil && UUID(uuidString: folderName) != nil) { continue }
                 let identity = declared ?? folderName
-                guard !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) }) else { continue }
+                guard !isApples(identity), !isApples(folderName),
+                      !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) })
+                else { continue }
                 guard let match = orphanMatch(identity: identity, folderName: folderName,
                                               declared: declared != nil, installed: ctx.installed)
                 else { continue }
                 if let item = ctx.makeItem(path: entry, category: category,
                                            displayName: displayName(folder: folderName, declared: declared),
                                            attribution: match.attribution,
-                                           owningBundleID: match.bundleID, into: &result.skipped) {
+                                           owningBundleID: match.bundleID, doubt: match.doubt,
+                                           into: &result) {
                     result.items.append(item)
                 }
             }
@@ -272,23 +327,31 @@ public struct LeftoverScanner: CleanupScanner {
     }
 
     /// Nil when the folder is *not* an orphan (its app is installed, or we cannot tell).
+    /// `doubt` says why absence is uncertain, which keeps the item unselected.
     func orphanMatch(identity: String, folderName: String, declared: Bool,
-                     installed: InstalledApps) -> (attribution: Attribution, bundleID: String?)? {
-        if InstalledApps.looksLikeBundleID(identity) {
-            if installed.bundleIDs.contains(identity) { return nil }
-            // Versioned or suffixed identifiers: com.vendor.App.helper belongs to com.vendor.App.
-            if installed.bundleIDs.contains(where: { identity.hasPrefix($0 + ".") }) { return nil }
-            // A folder named for an app whose bundle ID we never read (unreadable Info.plist)
-            // but whose name matches an installed app.
-            if let leaf = identity.split(separator: ".").last.map(String.init)?.lowercased(),
-               installed.names.contains(leaf) { return nil }
-            // A container that states its own owner is the strongest signal available.
-            return (declared ? .exactBundleID : .exactBundleID, identity)
+                     installed: InstalledApps) -> (attribution: Attribution, bundleID: String?, doubt: String?)? {
+        var owner = installed.owner(of: identity)
+        // A container keeps its folder name when its declared owner changes.
+        if owner != .installed, folderName != identity {
+            let byName = installed.owner(of: folderName)
+            if byName != .absent { owner = byName }
         }
-        let lowered = folderName.lowercased()
-        if installed.names.contains(lowered) { return nil }
-        if installed.names.contains(where: { lowered.hasPrefix($0) || $0.hasPrefix(lowered) }) { return nil }
-        return (.nameHeuristic, nil)
+        guard owner != .installed else { return nil }
+        let doubt = installed.doubt
+            ?? (owner == .unsure ? "Something from the same maker may still use it." : nil)
+            ?? (Self.looksLikeService(identity) || Self.looksLikeService(folderName)
+                    ? "This looks like a background service, which has no app to find." : nil)
+        if InstalledApps.looksLikeBundleID(identity) {
+            // Only a container that names its owner is proof of whose it was.
+            return (declared ? .exactBundleID : .pathConvention, identity, doubt)
+        }
+        return (.nameHeuristic, nil, doubt)
+    }
+
+    /// `contactsd`, `com.vendor.updateagent`: a lowercase name ending like a daemon's.
+    static func looksLikeService(_ name: String) -> Bool {
+        let leaf = String(name.split(separator: ".").last ?? "")
+        return leaf == leaf.lowercased() && (leaf.hasSuffix("d") || leaf.hasSuffix("agent"))
     }
 }
 
@@ -359,7 +422,7 @@ public struct LargeFileScanner: CleanupScanner {
                 continue
             }
             guard m.bytes >= minimumBytes, m.modified < cutoff else { continue }
-            if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+            if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
         }
@@ -389,7 +452,7 @@ public struct ScreenCaptureScanner: CleanupScanner {
                 let name = (entry as NSString).lastPathComponent.lowercased()
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()),
                       Self.prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-                if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+                if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }
             }

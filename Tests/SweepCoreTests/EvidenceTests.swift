@@ -194,7 +194,7 @@ struct AttributionTests {
         #expect(scanner.orphanMatch(identity: "com.vendor.App.helper", folderName: "com.vendor.App.helper",
                                     declared: false, installed: installed) == nil)
         #expect(scanner.orphanMatch(identity: "com.other.Gone", folderName: "com.other.Gone",
-                                    declared: false, installed: installed)?.attribution == .exactBundleID)
+                                    declared: false, installed: installed)?.attribution == .pathConvention)
     }
 
     @Test("A renamed container whose owner is installed is not an orphan")
