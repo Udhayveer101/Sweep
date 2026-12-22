@@ -107,4 +107,30 @@ struct QuarantineSafetyTests {
         #expect(FS.exists(victim))
         #expect(try Data(contentsOf: URL(fileURLWithPath: journal)) == garbage)
     }
+
+    @Test("Something reached through a linked folder is reported, not moved")
+    func linkedParent() async {
+        let f = Fixture("q-link")
+        let real = f.file("elsewhere/deep/payload.sh", bytes: 64)
+        f.symlink("home/folder", to: f.root + "/elsewhere")
+        let store = store(f)
+
+        let outcome = await store.quarantine(finding(f.root + "/home/folder/deep/payload.sh"))
+        #expect(outcome.status == .refused)
+        #expect(FS.exists(real))
+        #expect(await store.entries().isEmpty)
+    }
+
+    @Test("Put Back refuses a parent that has since become a link")
+    func linkedParentOnRestore() async throws {
+        let f = Fixture("q-link-back")
+        let victim = f.file("folder/payload.sh", bytes: 64)
+        let store = store(f)
+        _ = await store.quarantine(finding(victim))
+        try FileManager.default.removeItem(atPath: f.root + "/folder")
+        f.symlink("folder", to: f.dir("elsewhere"))
+
+        #expect(await store.restore(await store.entries()[0]).status == .refused)
+        #expect(!FS.exists(f.root + "/elsewhere/payload.sh"))
+    }
 }
