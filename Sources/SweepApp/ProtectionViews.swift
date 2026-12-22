@@ -4,10 +4,6 @@ import SweepCore
 // MARK: - Verdict
 
 extension ProtectionModel {
-    var advisesAfterAHit: Bool {
-        ProtectionVerdict.advisesAfterAHit(flagged: threatPaths.count, held: quarantined.count + removed.count)
-    }
-
     func verdict(for report: MalwareReport) -> ProtectionVerdict {
         ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
                                 xprotect: xprotect, selfProblem: selfProblem != nil,
@@ -187,7 +183,7 @@ struct ProtectionSummary: View {
                 ForEach(verdict.weaknesses.filter { $0 != verdict.headline }, id: \.self) { weakness in
                     Text(weakness).font(.callout).foregroundStyle(.orange)
                 }
-                if protection.advisesAfterAHit {
+                if ProtectionVerdict.advisesAfterAHit(flagged: protection.threatPaths.count) {
                     Text(ProtectionVerdict.afterAHit)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -363,7 +359,8 @@ struct ProtectionDetailView: View {
                                 id: \.self) { Text($0).font(.callout) }
                     }
                 }
-                if model.protection.advisesAfterAHit {
+                if ProtectionVerdict.advisesAfterAHit(flagged: model.protection.threatPaths.count,
+                                                      quarantined: model.protection.quarantined.count) {
                     Section("What to do now") {
                         Text(ProtectionVerdict.afterAHit).fixedSize(horizontal: false, vertical: true)
                     }
