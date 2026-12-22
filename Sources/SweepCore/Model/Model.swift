@@ -167,11 +167,11 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         self.displayOnly = displayOnly
     }
 
-    /// Whether the user may tick this at all. The executor refuses the same two tiers, so ticking
-    /// one could only ever produce a total that is never cleaned.
     /// The scan found this in iCloud, so removing it removes it on every device.
     public var removesEverywhere: Bool { rationale.contains { $0.rule == Rationale.syncedRule } }
 
+    /// Whether the user may tick this at all. The executor refuses the same, so ticking one could
+    /// only ever produce a total that is never cleaned.
     public var isSelectable: Bool { risk != .protected && risk != .unknown && displayOnly != true }
 
     public func with(risk: Risk, rationale: [Rationale], autoSelected: Bool) -> Item {

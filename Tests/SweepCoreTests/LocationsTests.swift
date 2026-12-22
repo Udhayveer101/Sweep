@@ -282,4 +282,34 @@ struct LocationsTests {
         #expect(items.map(\.displayOnly) == [true])
         #expect(items.map(\.isSelectable) == [false])
     }
+
+    @Test("Firmware for different devices named with underscores never supersedes each other")
+    func underscoreFirmware() async {
+        let f = Fixture()
+        let folder = "Library/iTunes/iPhone Software Updates/"
+        f.file(folder + "iPhone_4.7_P3_14.0_18A373_Restore.ipsw")
+        f.file(folder + "iPhone_5.5_P3_15.0_19A346_Restore.ipsw")
+        #expect(await later(InstallerScanner(), f.context()).map(\.risk) == [.review, .review])
+    }
+
+    @Test("Another account's folder in Shared is not reported as a permission problem")
+    func unreadableOutside() async throws {
+        let f = Fixture(), outside = Fixture()
+        outside.file("Shared/a")
+        let closed = outside.dir("Shared/closed")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: closed) }
+        var ctx = f.context()
+        ctx.outside = OutsideRoots(shared: outside.root + "/Shared")
+        let result = await LargeFileScanner().scan(ctx)
+        #expect(result.items.count == 1 && result.skipped.isEmpty)
+    }
+
+    @Test("A link to a disk that is not connected is not a missing program")
+    func unpluggedLink() async throws {
+        let f = Fixture()
+        let link = f.symlink("bin/tool", to: "/Volumes/sweep-no-such-disk/tool")
+        try plist(f, "Library/LaunchAgents/com.link.agent.plist", ["Program": link])
+        #expect(await later(LeftoverScanner(), f.context()).isEmpty)
+    }
 }

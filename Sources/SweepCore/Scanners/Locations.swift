@@ -25,7 +25,7 @@ public struct OutsideRoots: Sendable {
 }
 
 extension Item {
-    /// For what the plan offers but never ticks.
+    /// The same row, turned into one Sweep will not remove.
     func shownOnly(_ how: String) -> Item {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes, modified: modified,
              fileCount: fileCount, risk: .unknown, confidence: confidence, evidence: evidence,
@@ -33,6 +33,7 @@ extension Item {
              owningBundleID: owningBundleID, attribution: attribution, measured: measured, displayOnly: true)
     }
 
+    /// For what the plan offers but never ticks.
     func forReview(_ why: String) -> Item {
         with(risk: max(risk, .review), rationale: [Rationale(rule: "Your call", detail: why)] + rationale,
              autoSelected: false)
@@ -236,10 +237,14 @@ extension DeveloperJunkScanner {
 // MARK: - Device firmware
 
 extension InstallerScanner {
-    /// `iPhone15,2_17.1_21B74_Restore.ipsw`: the model, then the version and build.
+    /// `iPhone15,2_17.1_21B74_Restore.ipsw`. Read from the end, because the device part may itself
+    /// hold underscores (`iPhone_4.7_P3_...`). Nil for any other shape.
     static func firmware(_ name: String) -> (model: String, version: String)? {
-        let parts = name.split(separator: "_")
-        return parts.count >= 3 ? (String(parts[0]), "\(parts[1]) \(parts[2])") : nil
+        var parts = name.split(separator: "_").map(String.init)
+        guard parts.count >= 4, parts.removeLast().lowercased() == "restore.ipsw" else { return nil }
+        let build = parts.removeLast(), version = parts.removeLast()
+        guard version.contains("."), version.allSatisfy({ $0.isNumber || $0 == "." }) else { return nil }
+        return (parts.joined(separator: "_"), "\(version) \(build)")
     }
 
     func firmwareFiles(_ ctx: ScanContext, into result: inout CategoryResult) {
@@ -286,7 +291,8 @@ extension ScanContext {
         var capped = limits
         capped.maxSeconds = 2
         let walk = FS.aggregate(path, limits: capped, watch: safety.contentsWatch)
-        result.skipped.append(contentsOf: walk.skipped)
+        // Outside home, something unreadable is another account's or root's: no permission would help.
+        if FS.isDescendant(path, of: home) { result.skipped.append(contentsOf: walk.skipped) }
         guard walk.bytes > 0 else { return }
         let size = walk.truncated ? [Rationale(rule: "At least this big", detail: "Sweep stopped measuring part way.")] : []
         result.items.append(Item(
@@ -392,6 +398,13 @@ extension LeftoverScanner {
         let parts = FS.lexical(program).split(separator: "/")
         if parts.count > 1, parts[0].lowercased() == "volumes", !FS.exists("/Volumes/\(parts[1])") { return false }
         var st = stat()
-        return stat(program, &st) != 0 && (errno == ENOENT || errno == ENOTDIR)
+        guard stat(program, &st) != 0, errno == ENOENT || errno == ENOTDIR else { return false }
+        // A link that leads nowhere may lead to a disk that is not connected.
+        var current = ""
+        for part in parts {
+            current += "/" + part
+            if FS.isSymlink(current), stat(current, &st) != 0 { return false }
+        }
+        return true
     }
 }
