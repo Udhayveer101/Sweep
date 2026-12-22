@@ -9,6 +9,7 @@ extension ProtectionModel {
         ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
                                 xprotect: xprotect, selfProblem: selfProblem != nil,
                                 rulesFailed: !ruleSetProblems.isEmpty)
+            .noting(review: report)
     }
 }
 
@@ -390,6 +391,13 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                if let review = model.protection.report?.review, !review.isEmpty {
+                    Section("Worth a look") {
+                        Text("Sweep does not call these threats. Whether each one belongs on your Mac is for you to judge.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(review) { ReviewRow(finding: $0) }
+                    }
+                }
                 let unchecked = model.protection.findings.filter { $0.threat == .unknown }
                 if !unchecked.isEmpty {
                     Section("Not checked") {
@@ -475,6 +483,27 @@ struct ProtectionListSections: View {
                 }
             }
         }
+    }
+}
+
+/// Something the report-only checks noticed. Nothing to tick and nothing to quarantine.
+struct ReviewRow: View {
+    @Environment(AppModel.self) private var model
+    let finding: Finding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(finding.displayName).font(.body.weight(.medium))
+            Text(finding.path)
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            ForEach(Array(finding.signals.enumerated()), id: \.offset) { _, signal in
+                Text(signal.detail).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Reveal in Finder") { model.protection.reveal(finding.path) }
+                .buttonStyle(.link).font(.callout)
+        }
+        .padding(.vertical, 2)
     }
 }
 

@@ -37,3 +37,14 @@ public enum PutBackStep: Equatable, Sendable {
         return warning.map { .ask($0, confirmed: false) } ?? .now
     }
 }
+
+extension ProtectionVerdict {
+    /// A clean headline must not sit over entries the user has yet to judge. They are not
+    /// threats, so the result is not turned into a warning either.
+    public func noting(review report: MalwareReport) -> ProtectionVerdict {
+        let count = report.review?.count ?? 0
+        guard count > 0, headline.hasPrefix("No known threats") else { return self }
+        return ProtectionVerdict(level: .partial, headline: "\(count) item(s) worth a look",
+                                 weaknesses: weaknesses, unchecked: unchecked)
+    }
+}
