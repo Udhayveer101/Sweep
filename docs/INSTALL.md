@@ -30,6 +30,8 @@ You can switch it off again in the same place.
 
 ## 3. What Sweep never touches
 
+Cleaning never removes any of these:
+
 - Anything outside your home folder. Some system locations are shown, never removed.
 - Keychains, and passwords, keys and tokens (`.ssh`, `.gnupg`, `.aws`, `.netrc`, 1Password and the
   like), and cryptocurrency wallets.
@@ -46,6 +48,10 @@ removes it from all your devices.
 
 Nothing is removed until you press **Clean…** and confirm, it goes to the Trash, and **Put Back**
 brings it back. The one permanent removal is emptying items already in the Trash.
+
+The malware check (**Protection**, off unless you switch it on) is separate. It moves only the items
+you confirm, into a quarantine you can restore from, and those can be outside your home folder,
+such as an app in Applications.
 
 ---
 

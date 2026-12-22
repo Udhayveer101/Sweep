@@ -103,9 +103,10 @@ in the project, and it is a deliberate trade: Sweep cannot clean `/Library` or s
 That is the correct trade for a tool whose main risk is deleting the wrong thing.
 
 ### Safety is one shared layer, not per-scanner logic
-Scanners produce candidates; they do not decide what may be deleted. `SafetyEngine.eligibility`
-is called at scan time *and* again immediately before every deletion. A scanner cannot bypass
-it, and the executor refuses anything it has not personally re-checked.
+Scanners produce candidates; they do not decide what may be deleted. `SafetyEngine` decides at
+scan time, and immediately before every removal the executor applies the path rules again and walks
+the whole item itself. A scanner cannot bypass it, and the executor refuses anything it has not
+personally re-checked.
 
 ### A two-tier protection list
 An immutable tier ships with the app (keychains, iCloud Drive, Mail, Messages, Safari, iOS

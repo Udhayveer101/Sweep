@@ -30,10 +30,11 @@ reason. The headline figure counts only what verification confirmed left its pla
 "moved to Trash", not "freed", for what is still in the Trash.
 
 No elevation, ever. Sweep cleans only inside your home folder; a few system locations are read and
-shown, never removed. It installs no privileged helper, no launch agent, and no daemon.
+shown, never removed. Quarantining something the malware check found, which you confirm, can reach
+further, such as an app in Applications. It installs no privileged helper, launch agent or daemon.
 
-Nothing about your files leaves your Mac. The cleanup history is stored locally and is readable
-only by you.
+Your files, their names and their paths stay on your Mac. The cleanup history is stored locally
+and is readable only by you.
 
 ## Protection (malware scanning)
 
