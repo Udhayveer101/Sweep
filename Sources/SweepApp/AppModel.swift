@@ -24,7 +24,8 @@ final class AppModel {
     var scanningCategories: Set<SweepCategory> = []
     private(set) var scanProgress = ScanProgress()
     /// Rows of this scan left out because the user chose Never Show This.
-    private(set) var neverShown = 0
+    private(set) var hiddenByChoice: [SweepCategory: Int] = [:]
+    var neverShown: Int { hiddenByChoice.values.reduce(0, +) }
     var cleanupProgress: (completed: Int, total: Int, current: String)?
     var problem: Problem?
     var settings: Settings
@@ -203,7 +204,7 @@ final class AppModel {
         selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
-        neverShown = 0
+        hiddenByChoice = [:]
         expandedCategory = nil
         problem = nil
 
@@ -232,7 +233,7 @@ final class AppModel {
                 // Before anything is selected, so nothing hidden can be cleaned.
                 let shown = NeverShow.apply(settings, needsReview: settingsNeedReview, to: report)
                 self.report = shown.report
-                neverShown = shown.hidden
+                hiddenByChoice = NeverShow.hidden(from: report.allItems, to: shown.report.allItems)
                 selection = ItemSelection(shown.report.allItems.filter(\.autoSelected))
                 // Whatever the user was reading stays open.
                 expandedCategory = expandedCategory ?? shown.report.categories.first { !$0.items.isEmpty }?.category
@@ -254,7 +255,9 @@ final class AppModel {
             break
         case .finished(let result):
             scanningCategories.remove(result.category)
-            scanProgress.add(NeverShow.apply(settings, needsReview: settingsNeedReview, to: result))
+            let shown = NeverShow.apply(settings, needsReview: settingsNeedReview, to: result)
+            hiddenByChoice.merge(NeverShow.hidden(from: result.items, to: shown.items)) { _, new in new }
+            scanProgress.add(shown)
         }
     }
 
@@ -309,7 +312,7 @@ final class AppModel {
         for gone in report.allItems where !kept.contains(gone.id) { selection.set(gone, to: false) }
         previewURL = nil
         self.report = shown.report
-        neverShown += shown.hidden
+        hiddenByChoice.merge(NeverShow.hidden(from: report.allItems, to: shown.report.allItems), uniquingKeysWith: +)
     }
 
     func clearSelection() { selection = ItemSelection() }

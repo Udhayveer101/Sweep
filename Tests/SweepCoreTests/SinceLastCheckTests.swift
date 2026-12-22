@@ -25,11 +25,13 @@ struct SinceLastCheckTests {
     @Test("Nothing to compare, and a check cut short, are said")
     func notes() {
         var comparison = ScanComparison()
-        comparison.problem = "changed"
         let first = SinceLastCheck(comparison, complete: false)
         #expect(first.note.hasPrefix("There is no earlier check"))
         #expect(first.note.contains("removed items are not listed"))
-        #expect(first.problem == "changed")
+        comparison.problem = "changed"
+        let rejected = SinceLastCheck(comparison, complete: true)
+        #expect(rejected.problem == "changed")
+        #expect(rejected.note.isEmpty)
         comparison.since = Date(timeIntervalSince1970: 0)
         #expect(SinceLastCheck(comparison, complete: true).note.hasPrefix("Nothing new or changed"))
     }

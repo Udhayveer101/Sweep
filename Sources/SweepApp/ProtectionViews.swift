@@ -538,7 +538,9 @@ struct SinceLastCheckSection: View {
             if let problem = comparison.problem {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            Text(comparison.note).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !comparison.note.isEmpty {
+                Text(comparison.note).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             if !comparison.rows.isEmpty {
                 DisclosureGroup("\(comparison.rows.count) change(s)", isExpanded: $expanded) {
                     ForEach(comparison.rows) { row in

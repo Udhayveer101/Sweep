@@ -28,16 +28,16 @@ public struct SinceLastCheck: Sendable {
                        title: "\(state) \(change.mechanism == nil ? "program" : "startup item")",
                        path: change.path, program: change.program)
         }
-        var note: String
+        var note = ""
         if let since = comparison.since {
             let date = since.formatted(date: .abbreviated, time: .shortened)
             note = comparison.changes.isEmpty
                 ? "Nothing new or changed since the check of \(date)."
                 : "Compared with the check of \(date)."
-        } else {
+        } else if comparison.problem == nil {
             note = "There is no earlier check to compare with."
         }
         if !complete { note += " This check did not finish everything, so removed items are not listed." }
-        self.note = note
+        self.note = note.trimmingCharacters(in: .whitespaces)
     }
 }

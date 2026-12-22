@@ -30,4 +30,20 @@ struct NeverShowScreenTests {
         #expect(NeverShow.adding("/tmp/a", to: ["/tmp/a"]) == ["/tmp/a"])
         #expect(NeverShow.adding("/tmp/b", to: ["/tmp/a"]) == ["/tmp/a", "/tmp/b"])
     }
+
+    @Test("An emptied list says the rows are hidden, not that nothing was found")
+    func emptied() {
+        let items = result.items
+        #expect(NeverShow.hidden(from: items, to: []) == [.userCaches: 2])
+        #expect(NeverShow.hidden(from: items, to: items).isEmpty)
+        #expect(NeverShow.emptied(hidden: 0) == nil)
+        #expect(NeverShow.emptied(hidden: 2)?.contains("2 item(s) here, hidden") == true)
+        #expect(NeverShow.emptied(hidden: 2, readInFull: false)?.contains("could be checked") == true)
+        for complete in [true, false] {
+            let words = NeverShow.emptyResults(checkedEverything: complete, hidden: 1)
+            #expect(words.detail.contains("hidden"))
+            #expect(!words.detail.contains("found nothing"))
+        }
+        #expect(NeverShow.emptyResults(checkedEverything: true, hidden: 0).title == "Nothing worth cleaning")
+    }
 }
