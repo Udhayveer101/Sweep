@@ -66,7 +66,11 @@ public struct CleanupExecutor: Sendable {
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
     func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
         // Not `eligibility`: it walks the folder too, and the walk below refuses all it would.
-        if let refusal = safety.pathRefusal(of: item.path, runningApps: runningApps) {
+        // The one Group Containers folder with a rule of its own; every other path is judged as ever.
+        let ruled = safety.groupContainerEligibility(
+            of: item.path, allowList: GroupContainerRule.officeCaches, runningApps: runningApps)
+        if let refusal = ruled == .notAllowListed
+            ? safety.pathRefusal(of: item.path, runningApps: runningApps) : ruled {
             return .blocked(refusal.rawValue,
                             inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
         }

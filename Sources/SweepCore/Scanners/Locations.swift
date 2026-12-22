@@ -346,11 +346,43 @@ extension LargeFileScanner {
 }
 
 extension CacheScanner {
-    /// Office shares one cache between its apps, inside a container Sweep does not clean.
+    /// Office shares one cache between its apps. Offered unticked, and only while all are closed.
     func officeSharedCache(_ ctx: ScanContext, into result: inout CategoryResult) {
-        ctx.showOnly(ctx.path("Library/Group Containers/UBF8T346G9.Office/Library/Caches"), category: category,
-                     name: "Microsoft Office shared cache",
-                     how: "Office's own cache. Remove it in Finder with every Office app closed.", into: &result)
+        let name = "Microsoft Office shared cache"
+        for rule in GroupContainerRule.officeCaches {
+            let path = ctx.path("Library/Group Containers/\(rule.group)/\(rule.subfolder)")
+            guard FS.exists(path) else { continue }
+            if let running = rule.ownerBundleIDs.sorted().first(where: ctx.runningApps.bundleIDs.contains) {
+                ctx.withhold(path, .inUse, app: ctx.runningName(running), into: &result)
+            } else if let item = ctx.ruledCache(path, rule: rule, name: name) {
+                result.items.append(item)
+            } else {
+                // Not readable or not safe to move: say it is there and leave it to the user.
+                ctx.showOnly(path, category: category, name: name,
+                             how: "Office's own cache. Remove it in Finder with every Office app closed.",
+                             into: &result)
+            }
+        }
+    }
+}
+
+extension ScanContext {
+    /// A review row for a folder a Group Containers rule allows, or nil unless all of it was seen.
+    func ruledCache(_ path: String, rule: GroupContainerRule, name: String) -> Item? {
+        guard let meta = FS.meta(path), meta.isDirectory, mayOffer(meta),
+              safety.groupContainerEligibility(of: path, allowList: [rule], runningApps: runningApps) == nil
+        else { return nil }
+        let walk = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: .userCaches))
+        guard walk.bytes > 0, walk.incomplete == nil, walk.protectedInside == nil,
+              walk.skipped.isEmpty, !walk.containsLocked else { return nil }
+        let evidence = metadata.evidence(for: path, treeModified: walk.newestModification, isRunning: false)
+        let why = Rationale(rule: "Your call",
+                            detail: "Office's own cache, which its apps build again. Quit them all first.")
+        return Item(category: .userCaches, path: path, displayName: name, bytes: walk.bytes,
+                    modified: walk.newestModification, fileCount: max(walk.fileCount, 1), risk: .review,
+                    confidence: evidence.confidence(for: .userCaches), evidence: evidence,
+                    rationale: [why] + evidence.statements(now: now, category: .userCaches),
+                    autoSelected: false, measured: Item.Measurement(walk))
     }
 }
 
