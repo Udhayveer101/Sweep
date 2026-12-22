@@ -13,6 +13,7 @@ extension ScanContext {
                   owningBundleID: String? = nil,
                   doubt: String? = nil,
                   limits walkLimits: FS.WalkLimits? = nil,
+                  unlessHolding: (@Sendable (String) -> Bool)? = nil,
                   into result: inout CategoryResult) -> Item? {
         guard let meta = FS.meta(path) else {
             result.skipped.append(SkipRecord(path: path, reason: .vanished))
@@ -31,8 +32,11 @@ extension ScanContext {
             hide(path, .notYours, into: &result)
             return nil
         }
-        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: safety.contentsWatch(for: category))
+        var watch = safety.contentsWatch(for: category)
+        if let unlessHolding { watch.isUserDataName = unlessHolding }
+        let agg = FS.aggregate(path, limits: walkLimits ?? limits, watch: watch)
         result.skipped.append(contentsOf: agg.skipped)
+        if unlessHolding != nil && agg.userDataInside != nil { return nil }
         guard agg.bytes > 0 else { return nil }
 
         // Reuse the newest modification date the size walk already computed rather than
@@ -255,6 +259,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         // Side by side with the list below: both are long walks over different folders.
         async let more = reviewOnly(ctx)
+        async let projects = projectFolders(ctx)
         var result = CategoryResult(category: category)
         for loc in Self.locations {
             if Task.isCancelled { return result }
@@ -279,6 +284,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
             }
         }
         result.add(await more)
+        result.add(await projects)
         return result
     }
 }

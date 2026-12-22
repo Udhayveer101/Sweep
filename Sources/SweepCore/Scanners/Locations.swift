@@ -54,18 +54,23 @@ extension CategoryResult {
 extension ScanContext {
     func offerForReview(_ path: String, category: SweepCategory, name: String, why: String,
                         owner: String? = nil, attribution: Attribution = .pathConvention,
+                        notes: [Rationale] = [], unlessHolding: (@Sendable (String) -> Bool)? = nil,
                         into result: inout CategoryResult) {
         var capped = limits
         capped.maxSeconds = 3
+        // What must not be inside is only ruled out by seeing all of it.
+        if unlessHolding != nil { capped.maxDepth = 64 }
         guard FS.exists(path),
               let item = makeItem(path: path, category: category, displayName: name, attribution: attribution,
-                                  owningBundleID: owner, limits: capped, into: &result)
+                                  owningBundleID: owner, limits: capped, unlessHolding: unlessHolding, into: &result)
         else { return }
         // The executor refuses a tree that was only partly measured, so do not offer it.
         let partial = item.measured?.incomplete == .timedOut || item.measured?.incomplete == .tooManyFiles
-        result.items.append(partial
+            || (unlessHolding != nil && item.measured?.incomplete != nil)
+        let row = partial
             ? item.shownOnly("Too big to measure in full, so the size is a minimum. Clear it with the tool that made it. \(why)")
-            : item.forReview(why))
+            : item.forReview(why)
+        result.items.append(row.with(risk: row.risk, rationale: notes + row.rationale, autoSelected: false))
     }
 
     /// True when the app, or one an extension belongs to, is open.
