@@ -13,8 +13,16 @@ import SweepCore
 @Observable
 final class ProtectionModel {
     var report: MalwareReport?
-    var phase: ProtectionPhase?
-    var examined: Int = 0
+    private(set) var run = ProtectionRun()
+    var phase: ProtectionPhase? { run.phase }
+    var examined: Int { run.examined }
+    /// Everything the last finished check flagged. Kept while a new check runs, so those files
+    /// are not treated as ordinary ones in the meantime.
+    private(set) var flaggedPaths: Set<String> = []
+    /// The flagged ones that are threats, not merely things that could not be checked.
+    private(set) var threatPaths: Set<String> = []
+    /// Told which paths have just left their place.
+    var onQuarantined: (Set<String>) -> Void = { _ in }
     var quarantined: [QuarantineEntry] = []
     /// Quarantined items since moved to the Trash.
     var removed: [QuarantineEntry] = []
@@ -29,7 +37,6 @@ final class ProtectionModel {
     var restorable: [QuarantineEntry] = []
     var updating = false
     var updateProblems: [(feed: String, reason: String)] = []
-    var errorMessage: String?
     /// Set when Sweep's own signature no longer checks out. Shown before any verdict.
     var selfProblem: String?
     /// Set when rule sets failed to load, so the UI can say the scan was narrower than intended.
@@ -40,7 +47,8 @@ final class ProtectionModel {
 
     /// Files are being moved into or out of quarantine right now.
     private var moving = false
-    var isWorking: Bool { phase != nil || updating || moving }
+    var isScanning: Bool { run.isRunning }
+    var isWorking: Bool { isScanning || updating || moving }
 
     private let scanner = MalwareScanner()
     private let quarantineStore = QuarantineStore()
@@ -82,81 +90,79 @@ final class ProtectionModel {
         browserExtensions = found.extensions
     }
 
-    /// Drops any previous protection result. Used when protection is switched off or a scan
-    /// runs without it, so the UI never shows findings from a run that did not just happen.
-    /// Quarantine contents are untouched: those are the user's, not this scan's.
-    func clearResults() {
-        report = nil
-        phase = nil
-        examined = 0
-        selection = []
-        outcomes = []
-        ruleSetProblems = []
-    }
-
     // MARK: - Scanning
 
-    /// Runs a protection scan. Returns when finished so the caller can sequence it with cleanup.
-    func scan() async {
-        phase = .inventory
-        examined = 0
+    /// Starts a check and returns at once. Does nothing while one is running.
+    func startScan(priority: TaskPriority = .userInitiated) {
+        guard !isScanning else { return }
+        report = nil
         outcomes = []
         selection = []
-        errorMessage = nil
+        let id = run.start()
+        // A stopped run may still be unwinding, and the scanner takes one at a time.
+        let previous = scanTask
+        scanTask = Task(priority: priority) {
+            await previous?.value
+            await self.perform(id)
+        }
+    }
 
-        let store = DefinitionsStore.load()
-        definitions = store.version
-        let sets = YaraEngine.availableSets(definitionsDirectory: DefinitionsStore.defaultDirectory)
-        let engine = YaraEngine(ruleSets: sets)
-        ruleSetProblems = engine.failedSets.map { "\($0.name): \($0.reason)" }
+    private struct Prepared: Sendable {
+        var context: ProtectionContext
+        var rulesLoaded: Bool
+        var problems: [String]
+        var xprotect: XProtectStatus
+    }
 
-        // Read Apple's blocked-extension list fresh for each scan rather than reusing whatever
-        // `load()` happened to see: XProtect updates in the background.
-        let blocked = XProtectStatus.read()
-        xprotect = blocked
-
-        let context = ProtectionContext(
-            definitions: store,
-            baseline: baselineStore.load(),
-            yara: engine.isLoaded ? engine : nil,
-            appleBlockedExtensions: blocked.blockedExtensions,
-            quarantined: await quarantineStore.heldDigests())
+    private func perform(_ id: Int) async {
+        guard !Task.isCancelled else { return }
+        let held = await quarantineStore.heldDigests()
+        // Off the main actor: the results screen is live while this runs.
+        let prepared = await Task.detached(priority: Task.currentPriority) { [baselineStore] in
+            let store = DefinitionsStore.load()
+            let engine = YaraEngine(ruleSets: YaraEngine.availableSets(definitionsDirectory: DefinitionsStore.defaultDirectory))
+            // Read fresh for each scan: XProtect updates in the background.
+            let blocked = XProtectStatus.read()
+            return Prepared(
+                context: ProtectionContext(definitions: store, baseline: baselineStore.load(),
+                                           yara: engine.isLoaded ? engine : nil,
+                                           appleBlockedExtensions: blocked.blockedExtensions,
+                                           quarantined: held),
+                rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty,
+                problems: engine.failedSets.map { "\($0.name): \($0.reason)" },
+                xprotect: blocked)
+        }.value
+        guard !Task.isCancelled, run.id == id else { return }
+        definitions = prepared.context.definitions.version
+        ruleSetProblems = prepared.problems
+        xprotect = prepared.xprotect
 
         await loadBrowserExtensions()
 
         do {
-            let result = try await scanner.scan(context: context) { event in
-                Task { @MainActor in self.apply(event) }
+            let result = try await scanner.scan(context: prepared.context) { event in
+                Task { @MainActor in self.run.apply(event, run: id) }
             }
+            // A stopped scan's report is partial and must not read as a result.
+            guard run.finish(run: id, cancelled: result.cancelled) else { return }
             report = result
             selection = Set(result.findings.filter(\.autoSelected).map(\.id))
-            phase = nil
+            flaggedPaths = Set(result.findings.map(\.path))
+            threatPaths = Set(result.threats.map(\.path))
 
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
-            baselineStore.establishIfNeeded(from: result,
-                                            rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty)
+            baselineStore.establishIfNeeded(from: result, rulesLoaded: prepared.rulesLoaded)
         } catch is MalwareScanner.AlreadyScanning {
-            errorMessage = "A protection scan is already running."
-            phase = nil
+            run.fail("Another malware check was still running. Wait a moment, then check again.", run: id)
         } catch {
-            errorMessage = "The protection scan could not finish: \(error.localizedDescription)"
-            phase = nil
-        }
-    }
-
-    private func apply(_ event: ProtectionEvent) {
-        switch event {
-        case .phase(let p): phase = p
-        case .progress(let count, _): examined = count
-        case .finished: phase = nil
+            run.fail("The malware check could not finish: \(error.localizedDescription). Check again; if it keeps failing, restart Sweep.", run: id)
         }
     }
 
     func cancel() {
         scanTask?.cancel()
-        scanTask = nil
-        phase = nil
+        run.stop()
     }
 
     // MARK: - Selection
@@ -187,6 +193,7 @@ final class ProtectionModel {
         // Drop the ones that are now handled, keep the ones that were refused or failed so the
         // user can see what still needs attention.
         let handled = Set(results.filter { $0.status == .quarantined }.map(\.path))
+        onQuarantined(handled)
         report?.findings.removeAll { handled.contains($0.path) }
         selection.subtract(items.filter { handled.contains($0.path) }.map(\.id))
     }

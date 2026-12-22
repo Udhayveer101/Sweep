@@ -19,18 +19,21 @@ final class AppModel {
     var phase: Phase = .idle
     var report: ScanReport?
     var cleanupReport: CleanupReport?
-    var selection: Set<UUID> = []
+    private(set) var selection = ItemSelection()
     var expandedCategory: SweepCategory?
     var scanningCategories: Set<SweepCategory> = []
-    var completedCategories: Set<SweepCategory> = []
+    private(set) var scanProgress = ScanProgress()
     var cleanupProgress: (completed: Int, total: Int, current: String)?
-    var errorMessage: String?
+    var problem: Problem?
     var settings: Settings
     /// The settings file could not be read, so the protected list may be incomplete. Cleaning is
     /// blocked until the user has looked at it.
     var settingsNeedReview: Bool
     var fullDiskAccess: FullDiskAccess.Status = .indeterminate
     var history: [CleanupReport] = []
+    /// Until then an empty list means "not read yet", not "no cleanups".
+    private(set) var historyLoaded = false
+    private var loading: Task<Void, Never>?
     var storage: StorageOverview?
     /// Set when the volume figures could not be read at all, so the UI can say so rather than
     /// silently showing nothing.
@@ -46,6 +49,9 @@ final class AppModel {
     private var recoveryStarted = false
     private var recoveryFinished = false
 
+    /// The file Quick Look is showing.
+    var previewURL: URL?
+
     /// Protection runs as a scope of the same scan, not a separate app.
     let protection = ProtectionModel()
     let updates = UpdateModel()
@@ -53,6 +59,10 @@ final class AppModel {
     private let orchestrator = ScanOrchestrator()
     private let historyStore = HistoryStore()
     private var scanTask: Task<Void, Never>?
+    /// Which scan is current, so a cancelled one cannot report into the next.
+    private var scanRun = 0
+    /// Cancel stops the malware check only if this scan started it.
+    private var startedProtection = false
     private var cleanupTask: Task<Void, Never>?
     private var undoTask: Task<Void, Never>?
     private var storageObservers: [any NSObjectProtocol] = []
@@ -61,6 +71,10 @@ final class AppModel {
         let loaded = Settings.open(at: Settings.defaultURL)
         settings = loaded.settings
         settingsNeedReview = loaded.needsReview
+        protection.onQuarantined = { [weak self] paths in
+            guard let self, let removed = report?.remove(under: paths) else { return }
+            for item in removed { selection.set(item, to: false) }
+        }
     }
 
     // MARK: - Derived
@@ -68,7 +82,7 @@ final class AppModel {
     var selectedItems: [Item] {
         (report?.allItems ?? []).filter { selection.contains($0.id) }
     }
-    var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.bytes } }
+    var selectedBytes: Int64 { selection.bytes }
     var isBusy: Bool { phase == .scanning || phase == .cleaning || isUndoing }
 
     /// False while quitting to install an update would cut work off or take away Put Back.
@@ -93,7 +107,13 @@ final class AppModel {
 
     // MARK: - Lifecycle
 
+    /// Every window calls this; the work happens once.
     func load() async {
+        if loading == nil { loading = Task { await loadEverything() } }
+        await loading?.value
+    }
+
+    private func loadEverything() async {
         updates.start()
         // Once, and before any cleanup: `runCleanup` waits for it.
         if !recoveryStarted {
@@ -106,6 +126,7 @@ final class AppModel {
         refreshStorage()
         observeStorageChanges()
         history = await historyStore.all()
+        historyLoaded = true
     }
 
     /// Re-reads the volume figures from the system.
@@ -166,49 +187,51 @@ final class AppModel {
     func startScan() {
         guard !isBusy else { return }
         phase = .scanning
+        previewURL = nil
         report = nil
         cleanupReport = nil
         undoResult = nil
-        selection = []
+        selection = ItemSelection()
         scanningCategories = []
-        completedCategories = []
-        errorMessage = nil
+        scanProgress = ScanProgress()
+        problem = nil
 
         let context = makeContext()
-        let runProtection = settings.protectionEnabled
-        // A result from a previous run must not survive into a scan that did not produce one,
-        // or the screen would report protection findings the user did not just ask for.
-        if !runProtection { protection.clearResults() }
+        // With protection off, the last check's findings stay: they are still true, and the row
+        // says when it ran.
+        startedProtection = settings.protectionEnabled && !protection.isScanning
+        // Faster while the user can see it; behind a hidden window it yields to other work.
+        let priority: TaskPriority = NSApp.occlusionState.contains(.visible) ? .userInitiated : .utility
+        if settings.protectionEnabled {
+            protection.startScan(priority: priority)
+        }
 
-        scanTask = Task { [orchestrator, protection] in
-            // When protection is on it runs concurrently with cleanup: both are disk-bound, and
-            // the user asked one question, so they should not wait for two sequential passes.
-            async let protectionScan: Void = runProtection ? protection.scan() : ()
+        scanRun += 1
+        let run = scanRun
+        // A cancelled scan may still be unwinding, and the orchestrator takes one at a time.
+        let previous = scanTask
+        scanTask = Task(priority: priority) { [orchestrator] in
+            await previous?.value
             do {
                 let report = try await orchestrator.scan(context: context) { event in
-                    Task { @MainActor in self.apply(event) }
+                    Task { @MainActor in self.apply(event, run: run) }
                 }
-                await protectionScan
-                await MainActor.run {
-                    self.report = report
-                    self.selection = Set(report.allItems.filter(\.autoSelected).map(\.id))
-                    self.expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
-                    self.phase = .results
-                }
-            } catch is CancellationError {
-                await protectionScan
-                await MainActor.run { self.phase = .idle }
+                // A cancelled scan returns what it had, which must not appear as the results.
+                guard !Task.isCancelled, run == scanRun else { return }
+                self.report = report
+                selection = ItemSelection(report.allItems.filter(\.autoSelected))
+                expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
+                phase = .results
             } catch {
-                await protectionScan
-                await MainActor.run {
-                    self.errorMessage = "The scan could not start: \(error.localizedDescription)"
-                    self.phase = .idle
-                }
+                guard !Task.isCancelled, run == scanRun else { return }
+                problem = .scanNotStarted
+                phase = .idle
             }
         }
     }
 
-    private func apply(_ event: ScanEvent) {
+    private func apply(_ event: ScanEvent, run: Int) {
+        guard run == scanRun else { return }
         switch event {
         case .started(let category):
             scanningCategories.insert(category)
@@ -216,14 +239,14 @@ final class AppModel {
             break
         case .finished(let result):
             scanningCategories.remove(result.category)
-            completedCategories.insert(result.category)
+            scanProgress.add(result)
         }
     }
 
     func cancelScan() {
         scanTask?.cancel()
-        scanTask = nil
-        protection.cancel()
+        scanRun += 1
+        if startedProtection { protection.cancel() }
         phase = .idle
     }
 
@@ -246,20 +269,17 @@ final class AppModel {
     // MARK: - Selection
 
     func toggle(_ item: Item) {
-        guard item.isSelectable else { return }
-        if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
+        selection.set(item, to: !selection.contains(item.id))
     }
 
     func setSelection(for category: SweepCategory, selected: Bool) {
-        for item in items(in: category) where item.isSelectable {
-            if selected { selection.insert(item.id) } else { selection.remove(item.id) }
-        }
+        for item in items(in: category) { selection.set(item, to: selected) }
     }
 
-    func clearSelection() { selection = [] }
+    func clearSelection() { selection = ItemSelection() }
 
     func selectRecommended() {
-        selection = Set((report?.allItems ?? []).filter(\.autoSelected).map(\.id))
+        selection = ItemSelection((report?.allItems ?? []).filter(\.autoSelected))
     }
 
     func selectionState(for category: SweepCategory) -> Bool? {
@@ -272,26 +292,30 @@ final class AppModel {
     // MARK: - Cleanup
 
     func runCleanup() {
-        guard !isBusy, recoveryFinished, !settingsNeedReview, !selectedItems.isEmpty else { return }
+        guard !isBusy, recoveryFinished, !settingsNeedReview, !selection.isEmpty else { return }
         phase = .cleaning
+        previewURL = nil
+        cleanupProgress = nil
         let items = selectedItems
         let executor = CleanupExecutor(
             safety: SafetyEngine(home: NSHomeDirectory(), policy: currentPolicy()),
             journal: CleanupJournal())
         let running = runningApps()
 
+        let throttle = Throttle()
         cleanupTask = Task.detached(priority: .userInitiated) { [historyStore] in
             let report = executor.run(items: items, runningApps: running) { event in
-                if case .progress(let completed, let total, let current) = event {
+                if case .progress(let completed, let total, let current) = event, throttle.allows() {
                     Task { @MainActor in
-                        self.cleanupProgress = (completed, total, current)
+                        if self.phase == .cleaning { self.cleanupProgress = (completed, total, current) }
                     }
                 }
             }
-            await historyStore.record(report)
+            let saved = await historyStore.record(report)
             let all = await historyStore.all()
             await MainActor.run {
                 self.cleanupReport = report
+                if !saved { self.problem = .historyNotSaved }
                 self.history = all
                 self.cleanupProgress = nil
                 self.refreshStorage()
@@ -374,6 +398,28 @@ final class AppModel {
         }
     }
 
+    // MARK: - Preview
+
+    /// Built when asked, so it covers whatever the malware check has found by now.
+    var previewPolicy: PreviewPolicy {
+        let held = protection.quarantined + protection.removed
+        return PreviewPolicy(excluded: Array(protection.flaggedPaths)
+                             + held.map(\.originalPath) + held.compactMap(\.trashPath))
+    }
+
+    /// Whether the malware check flagged this item or something inside it.
+    func isFlagged(_ item: Item) -> Bool {
+        protection.threatPaths.contains { $0 == item.path || $0.hasPrefix(item.path + "/") }
+    }
+
+    func quickLook(_ item: Item) {
+        guard !isFlagged(item), previewPolicy.allows(item.path, risk: item.risk) else {
+            NSSound.beep()
+            return
+        }
+        previewURL = URL(fileURLWithPath: item.path)
+    }
+
     // MARK: - Actions
 
     func reveal(_ path: String) {
@@ -400,14 +446,14 @@ final class AppModel {
         // While the list is unconfirmed the unreadable file stays as it is; confirming saves.
         guard !settingsNeedReview else { return }
         if !settings.save(to: Settings.defaultURL) {
-            errorMessage = "Sweep could not save your settings. Check that your disk has free space and that you can write to ~/Library/Application Support/Sweep."
+            problem = .settingsNotSaved
         }
     }
 
     /// The user has reviewed the protected list after the settings file could not be read.
     func confirmProtectedList() {
         guard settings.replaceUnreadable(at: Settings.defaultURL) else {
-            errorMessage = "Sweep could not save the protected list. Check that you can write to ~/Library/Application Support/Sweep."
+            problem = .protectedListNotSaved
             return
         }
         settingsNeedReview = false
@@ -419,20 +465,18 @@ final class AppModel {
     /// result describe neither setting. The control is also disabled in the UI, so this is the
     /// second of two guards rather than the only one.
     func setProtectionEnabled(_ enabled: Bool) {
-        guard !isBusy, settings.protectionEnabled != enabled else { return }
+        guard !isBusy, !protection.isScanning, settings.protectionEnabled != enabled else { return }
         settings.protectionEnabled = enabled
         saveSettings()
-        // Turning it off clears any previous protection result, so the UI cannot keep showing
-        // findings from a scan mode that is no longer active.
-        if !enabled { protection.clearResults() }
     }
 
     func reset() {
         guard !isUndoing else { return }
         phase = .idle
+        previewURL = nil
         report = nil
         cleanupReport = nil
-        selection = []
+        selection = ItemSelection()
         undoResult = nil
         dismissUndo()
     }

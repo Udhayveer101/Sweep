@@ -9,7 +9,7 @@ struct SweepApp: App {
         Window("Sweep", id: "main") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 860, minHeight: 560)
+                .frame(minWidth: 960, minHeight: 560)
                 .task { await model.load() }
         }
         .windowResizability(.contentMinSize)
@@ -23,7 +23,16 @@ struct SweepApp: App {
                 Button("Scan") { model.startScan() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.isBusy)
+                Button("Check for Malware") { model.protection.startScan() }
+                    .disabled(model.isBusy || model.protection.isScanning)
             }
+        }
+
+        Window("History", id: "history") {
+            HistoryView()
+                .environment(model)
+                .frame(minWidth: 480, minHeight: 360)
+                .task { await model.load() }
         }
 
         Settings {
@@ -34,6 +43,7 @@ struct SweepApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,13 +60,14 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .animation(.smooth(duration: 0.25), value: model.phase)
-        .alert("Something went wrong",
-               isPresented: Binding(get: { model.errorMessage != nil },
-                                    set: { if !$0 { model.errorMessage = nil } })) {
-            Button("OK", role: .cancel) { model.errorMessage = nil }
-        } message: {
-            Text(model.errorMessage ?? "")
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.phase)
+        .alert(model.problem?.title ?? "",
+               isPresented: Binding(get: { model.problem != nil },
+                                    set: { if !$0 { model.problem = nil } }),
+               presenting: model.problem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
         }
     }
 }
