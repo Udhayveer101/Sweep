@@ -34,6 +34,51 @@ struct ScanSpeedTests {
         #expect(first.scan(path: target).matches.map(\.rule) == ["First"])
     }
 
+    @Test("An app's main program reuses the app's signature, and a nested helper does not")
+    func signatureReuse() throws {
+        let f = Fixture("speed-signature")
+        let app = f.dir("Tool.app")
+        let main = f.dir("Tool.app/Contents/MacOS") + "/Tool"
+        let helper = f.dir("Tool.app/Contents/Helpers") + "/helper"
+        for path in [main, helper] { try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: path) }
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Tool",
+                                                              "CFBundleIdentifier": "test.tool"],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+        for target in [helper, app] {
+            let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"),
+                                       arguments: ["--force", "--sign", "-", target])
+            sign.waitUntilExit()
+            #expect(sign.terminationStatus == 0)
+        }
+        // The reuse is only sound because both paths read as the same thing.
+        #expect(CodeSignatureInspector.inspect(path: main) == CodeSignatureInspector.inspect(path: app))
+
+        let inspected = Paths()
+        let memo = SignatureMemo { path in
+            inspected.add(path)
+            return CodeSignatureInspector.inspect(path: path)
+        }
+        _ = [app, main, helper].map(memo.signature)
+        #expect(inspected.all == [app, helper])
+    }
+
+    @Test("A program already read inside its bundle is not read again, unless it changed")
+    func rulesReuse() throws {
+        let f = Fixture("speed-reuse")
+        let program = f.dir("Tool.app/Contents/MacOS") + "/Tool"
+        try "marker".write(toFile: program, atomically: true, encoding: .utf8)
+        let path = f.dir("rules") + "/set.yar"
+        try "rule Marker { strings: $a = \"marker\" condition: $a }".write(toFile: path, atomically: true, encoding: .utf8)
+        let engine = YaraEngine(ruleSets: [.init(name: "Set", path: path, licence: "test")])
+        #expect(engine.scan(path: f.root + "/Tool.app").matches.map(\.rule) == ["Marker"])
+        #expect(engine.scan(path: program).matches.map(\.rule) == ["Marker"])
+        #expect(engine.filesRead == 1)
+        try "clean now".write(toFile: program, atomically: false, encoding: .utf8)
+        #expect(engine.scan(path: program).matches.isEmpty)
+        #expect(engine.filesRead == 2)
+    }
+
     @Test("Items are checked side by side, not one at a time")
     func concurrent() async throws {
         let f = Fixture("speed-concurrent")
@@ -52,6 +97,13 @@ struct ScanSpeedTests {
             }))
         #expect(met.all)
     }
+}
+
+private final class Paths: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    func add(_ value: String) { lock.withLock { values.append(value) } }
+    var all: [String] { lock.withLock { values } }
 }
 
 private final class Counter: @unchecked Sendable {
