@@ -108,8 +108,13 @@ Least privilege throughout:
   once a day whether a newer Sweep exists. Nothing about the user's files is ever transmitted: not
   names, not paths, not hashes, not contents.
 - An update is installed only when the user clicks Update. The download must match its published
-  SHA-256, be signed as `com.sweep.app` by Sweep's own team, and pass Gatekeeper before it
-  replaces the app. The old copy is kept until the new one has started, and put back if it does not.
+  SHA-256. The app inside must pass `codesign --verify --deep --strict`, carry a Developer ID
+  Application signature of Sweep's own team (Apple anchor, Developer ID certificate fields and
+  team, not only a team name), have the bundle ID `com.sweep.app`, be newer than the running
+  version, and not have a revoked certificate. Only then is its quarantine flag removed. Releases
+  are not notarized, so these checks are what vouch for an update. Revocation is asked of Apple; if
+  Apple cannot be reached, a certificate not known to be revoked is accepted. The old copy is kept
+  until the new one has started, and put back if it does not.
 - Full Disk Access is **optional**. Sweep detects its absence by probing (macOS offers no query
   API), explains what is affected, and works anyway.
 - Per-folder TCC prompts carry purpose strings specific to what Sweep does with that folder.

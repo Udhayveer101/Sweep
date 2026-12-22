@@ -83,10 +83,14 @@ optional and only widens what macOS lets it see.
 ## Install
 
 Download the DMG from [Releases](https://github.com/Udhayveer101/Sweep/releases), open it, and
-drag Sweep to Applications. Then just open it. The app is signed with a Developer ID certificate
-and notarized by Apple, so there is no Gatekeeper warning to work around.
+drag Sweep to Applications.
 
-Permissions and troubleshooting are covered in [`docs/INSTALL.md`](docs/INSTALL.md).
+Sweep is signed with a Developer ID certificate but **not notarized** (from 1.2.0), so macOS blocks
+the first open of a copy downloaded in a browser. To allow it, once: try to open Sweep, then go to
+**System Settings → Privacy & Security** and click **Open Anyway**. The steps are in
+[`docs/INSTALL.md`](docs/INSTALL.md), with permissions and troubleshooting. Later updates install
+from inside Sweep and do not need this. Version 1.1.0 and earlier have no updater, so install 1.2.0
+over them by hand once.
 
 ## Build from source
 
@@ -181,9 +185,9 @@ vector icon definition. Full breakdown in [`docs/ARCHITECTURE.md`](docs/ARCHITEC
 ## Release
 
 Bump `CFBundleShortVersionString` and `CFBundleVersion` in `Resources/Info.plist`, run
-`./make-app.sh release && ./make-dmg.sh`, tag `vX.Y.Z`, and attach the DMG to a GitHub release.
-Signing and notarization are covered in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), along with
-which steps need credentials that are not in the repository.
+`make-release.sh` with a Developer ID identity, tag `vX.Y.Z`, and attach the DMG and its `.sha256`
+to a GitHub release. Signing and releasing are covered in
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## Security
 
@@ -198,7 +202,7 @@ engine enforces, and the accepted limitations are documented in
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) covers the pipeline, module boundaries, and why each decision was made
 - [`docs/SECURITY.md`](docs/SECURITY.md) covers the threat model, safety guarantees, and the adversarial review
 - [`docs/STORAGE.md`](docs/STORAGE.md) covers storage accounting, why Apple's numbers differ, and the usage-evidence model
-- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers signing, notarization, and what cannot be finished locally
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers building, signing, releasing, and known limitations
 
 ## License
 

@@ -9,28 +9,41 @@ For anyone installing Sweep on a Mac. No developer tools needed.
 
 ## 1. Download
 
-Go to the [Releases page](https://github.com/Udhayveer101/Sweep/releases) and download
-`Sweep-1.0.1.dmg`.
+Go to the [Releases page](https://github.com/Udhayveer101/Sweep/releases) and download the
+`.dmg` of the newest release.
 
 ## 2. Install
 
-1. Double-click the downloaded `Sweep-1.0.1.dmg`.
+1. Double-click the downloaded disk image. If macOS refuses to open the image itself, allow it the
+   same way as the app, in step 3.
 2. A window opens with the Sweep icon and an Applications folder.
 3. Drag **Sweep** onto **Applications**.
 4. Eject the disk image (click the ⏏ next to "Sweep" in the Finder sidebar).
 
 ## 3. First launch
 
-Open Sweep from Applications the same way you would any other app. There is no warning to get
-past and no workaround needed.
+Sweep is signed with an Apple Developer ID certificate but is **not notarized**: the build is not
+sent to Apple. macOS therefore blocks the first open of a copy downloaded in a browser. To allow
+it, once:
 
-Sweep is signed with an Apple Developer ID certificate and has been notarized by Apple, which
-means Apple has scanned the build and issued it a ticket. That ticket is stapled into both the
-app and the disk image, so macOS can verify it even if you are offline the first time you open
-it.
+1. Open Sweep from Applications. macOS says it cannot verify it. Close the message; do not choose
+   **Move to Trash**.
+2. Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway**
+   beside the line about Sweep.
+3. Confirm with your password or Touch ID, and open Sweep.
 
-If you are upgrading from 1.0, that release was ad-hoc signed and did show a Gatekeeper warning.
-Drag the old copy to the Trash first, then install this one; the warning is gone.
+The **Open Anyway** button is offered for about an hour after step 1. If it is gone, do step 1
+again. Do this only for a copy from the Releases page above, and leave Gatekeeper on.
+
+### Updates
+
+Sweep looks for a newer release once a day. When you click **Update**, it downloads it, checks the
+published checksum and the developer's signature, replaces itself and reopens. None of the steps
+above are needed. If Sweep cannot replace itself where it is, it opens the new disk image for you
+to drag over the old copy, and macOS then asks for the steps above once more.
+
+**If you have 1.1.0 or earlier**, it has no updater. Install 1.2.0 by hand once, as above,
+replacing the old app.
 
 ## 4. Permissions
 
@@ -80,14 +93,14 @@ Files and Folders and Full Disk Access lists.
 
 ## Troubleshooting
 
-**"Sweep is damaged and can't be opened"**
-This should not happen with a release downloaded from the Releases page, since those builds are
-notarized. If it does, the download is likely incomplete or corrupted, so delete it and download
-again. You can confirm the file is intact by comparing its checksum to the one in the release
-notes:
+**macOS will not open Sweep**
+"Cannot be verified" is expected once for a browser download: follow step 3. "Is damaged and can't
+be opened" is not expected: the download is probably incomplete, so delete it and download again.
+To check a download, put the `.sha256` file from the same release beside it and run this in that
+folder:
 
 ```bash
-shasum -a 256 ~/Downloads/Sweep-1.0.1.dmg
+shasum -a 256 -c Sweep-*.dmg.sha256
 ```
 
 **Scan finds far less than expected**
@@ -95,8 +108,8 @@ macOS is hiding folders from Sweep. Grant Full Disk Access (step 4) and scan aga
 lists unreadable folders explicitly rather than pretending they were empty.
 
 **macOS keeps re-asking for folder permissions after an update**
-Each unsigned build has a different signature, so macOS treats it as a new app. This stops
-once the app is signed with a stable Developer ID certificate.
+This affects only builds you make yourself without a signing identity: each has a different
+signature, so macOS treats it as a new app. Releases keep the same Developer ID identity.
 
 **A cleanup reported skipped items**
 Sweep lists each skipped item with the specific reason. Usually the file was in use, changed
