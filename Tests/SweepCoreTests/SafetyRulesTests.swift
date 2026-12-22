@@ -24,6 +24,15 @@ struct SpotlightEvidenceTests {
         #expect(v.risk == .review)
     }
 
+    @Test("The real reader calls a never-indexed file unknown")
+    func realReader() {
+        let f = Fixture()
+        let path = f.file("Downloads/App.dmg", age: 900 * days)
+        let evidence = MetadataReader().evidence(for: path)
+        #expect(evidence.metadataUnavailable)
+        #expect(evidence.lastUsed == nil)
+    }
+
     @Test("The last-used attribute is read directly, but cannot make an unindexed item high confidence")
     func lastUsedAttribute() {
         let f = Fixture()
@@ -87,7 +96,7 @@ struct TrashRuleTests {
     func dateAdded() {
         let justTrashed = verdict(UsageEvidence(modified: now.addingTimeInterval(-730 * days), added: now))
         #expect(justTrashed.risk == .review)
-        #expect(!justTrashed.rationale.contains { $0.detail.contains("over 30") })
+        #expect(justTrashed.rationale.contains { $0.rule == "Recently trashed" })
         let longAgo = verdict(UsageEvidence(modified: now, added: now.addingTimeInterval(-90 * days)))
         #expect(longAgo.risk == .safe)
         #expect(verdict(UsageEvidence(modified: now.addingTimeInterval(-730 * days))).risk == .review)
@@ -101,7 +110,7 @@ struct TrashRuleTests {
         f.ageTree(".Trash/folder", age: 730 * days)
         let result = await TrashScanner().scan(f.context())
         #expect(result.items.count == 2)
-        #expect(result.items.allSatisfy { $0.risk == .review })
+        #expect(result.items.allSatisfy { $0.rationale.contains { $0.rule == "Recently trashed" } })
     }
 
     @Test("Trash items never arrive ticked, even when safe")
@@ -166,6 +175,16 @@ struct ProtectedPlaceTests {
         #expect(f.engine.eligibility(of: f.root + "/Library/Caches/com.example.app") == nil)
     }
 
+    @Test("A Dropbox settings folder that cannot be opened fails closed")
+    func unsearchableDropbox() throws {
+        let f = Fixture()
+        f.file(".dropbox/info.json", bytes: 1)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: f.root + "/.dropbox")
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.root + "/.dropbox") }
+        guard getuid() != 0 else { return }
+        #expect(f.engine.eligibility(of: f.root + "/Documents/a") == .dropboxUnreadable)
+    }
+
     @Test("Only the named caches of a profile are eligible, and only for review")
     func profileCaches() {
         let f = Fixture()
@@ -207,6 +226,20 @@ struct ContainingFolderTests {
         #expect(engine.eligibility(of: f.root + "/Library/Caches/app") == .containsProtected)
         #expect(engine.eligibility(of: f.root + "/Library") == .containsProtected)
         #expect(engine.eligibility(of: f.root + "/Library/Caches/other") == nil)
+    }
+
+    @Test("A scanner does not open a folder holding a listed path")
+    func listedIsNeverWalked() async throws {
+        let f = Fixture()
+        f.file("Library/Caches/app/blob", bytes: 5_000_000)
+        let keep = f.dir("Library/Caches/app/keep")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: keep)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: keep) }
+        var policy = SafetyPolicy()
+        policy.userProtectedPaths = [keep]
+        let result = await CacheScanner().scan(f.context(policy: policy))
+        #expect(result.items.isEmpty)
+        #expect(result.skipped.isEmpty)
     }
 
     @Test("A folder that cannot be fully read is refused")

@@ -63,8 +63,14 @@ public struct CloudState: Sendable, Equatable {
     public static func system(of path: String) -> CloudState? {
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey,
                                          .ubiquitousItemHasUnresolvedConflictsKey]
-        guard let v = try? URL(fileURLWithPath: path).resourceValues(forKeys: keys),
-              v.isUbiquitousItem == true else { return nil }
+        let v: URLResourceValues
+        do {
+            v = try URL(fileURLWithPath: path).resourceValues(forKeys: keys)
+        } catch {
+            // Something there that cannot be asked about is treated as possibly synced.
+            return FS.exists(path) ? CloudState(isUploaded: nil, hasConflicts: nil) : nil
+        }
+        guard v.isUbiquitousItem == true else { return nil }
         return CloudState(isUploaded: v.ubiquitousItemIsUploaded, hasConflicts: v.ubiquitousItemHasUnresolvedConflicts)
     }
 }
@@ -220,7 +226,9 @@ public struct SafetyEngine: Sendable {
     /// be understood, so any folder could be Dropbox.
     static func readDropboxFolders(home: String) -> [String]? {
         let info = home + "/.dropbox/info.json"
-        guard FS.exists(info) else { return [] }
+        // Only "there is no such file" means no Dropbox. Not being allowed to look does not.
+        var st = stat()
+        if lstat(info, &st) != 0 { return errno == ENOENT || errno == ENOTDIR ? [] : nil }
         guard let data = FileManager.default.contents(atPath: info),
               let accounts = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]],
               !accounts.isEmpty else { return nil }
@@ -338,11 +346,13 @@ public struct SafetyEngine: Sendable {
                                           runningApps: RunningApps) -> Refusal? {
         let path = FS.lexical(rawPath)
         let containers = home + "/Library/Group Containers/"
-        guard let rule = allowList.first(where: {
+        // Apps can share a container, so every matching rule's owners count.
+        let rules = allowList.filter {
             let allowed = containers + $0.group + "/" + $0.subfolder
             return $0.isUsable && (path == allowed || FS.isDescendant(path, of: allowed))
-        }) else { return .notAllowListed }
-        if !rule.ownerBundleIDs.isDisjoint(with: runningApps.bundleIDs) { return .inUse }
+        }
+        if rules.isEmpty { return .notAllowListed }
+        if rules.contains(where: { !$0.ownerBundleIDs.isDisjoint(with: runningApps.bundleIDs) }) { return .inUse }
         return pathRefusal(of: path, runningApps: runningApps, lifting: "Library/Group Containers")
             ?? contentsRefusal(of: path)
     }
@@ -364,10 +374,11 @@ public struct SafetyEngine: Sendable {
         pathRefusal(of: rawPath, runningApps: runningApps) ?? contentsRefusal(of: rawPath)
     }
 
-    /// True when a walk must not open this folder.
+    /// True when a walk looking for files must not open this folder. One that merely holds
+    /// something protected is still walked, to reach the rest of it.
     public func blocksWalk(_ path: String) -> Bool {
-        switch pathRefusal(of: path) {
-        case nil, .containsProtected, .cloudNotReady: false
+        switch pathRefusal(of: path, checkingCloud: false) {
+        case nil, .containsProtected: false
         default: true
         }
     }
@@ -396,7 +407,8 @@ public struct SafetyEngine: Sendable {
 
     /// Everything that can be decided without opening a folder. `lifting` is for the narrow
     /// exceptions, which each set aside exactly one protected entry.
-    func pathRefusal(of rawPath: String, runningApps: RunningApps = .none, lifting: String? = nil) -> Refusal? {
+    func pathRefusal(of rawPath: String, runningApps: RunningApps = .none, lifting: String? = nil,
+                     checkingCloud: Bool = true) -> Refusal? {
         // Check for symlinks on the *lexical* path first. `FS.normalize` resolves symlinks away,
         // which would silently turn "a link inside my home" into whatever it points at: and a
         // link pointing back inside the home folder would then look perfectly ordinary.
@@ -447,7 +459,7 @@ public struct SafetyEngine: Sendable {
         }
 
         // Only a definite "not yet" refuses here; `icloudEligibility` demands a definite "done".
-        if let state = cloudState(path), state.isUploaded == false || state.hasConflicts == true {
+        if checkingCloud, let state = cloudState(path), state.isUploaded == false || state.hasConflicts == true {
             return .cloudNotReady
         }
 

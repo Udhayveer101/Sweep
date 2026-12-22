@@ -20,7 +20,7 @@ extension ScanContext {
             return nil
         }
         // Before measuring, so a protected folder is never opened.
-        if safety.blocksWalk(path) { return nil }
+        if safety.pathRefusal(of: path, runningApps: runningApps) != nil { return nil }
         let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch)
         skipped.append(contentsOf: agg.skipped)
         guard agg.bytes > 0 else { return nil }

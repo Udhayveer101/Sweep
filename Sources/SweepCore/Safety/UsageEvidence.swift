@@ -201,9 +201,11 @@ public struct MetadataReader: Sendable {
         self.spotlight = spotlight
     }
 
+    /// Only what the item lists as its own. Asked for by name, macOS works out a content type and
+    /// a last-used date on the spot, even for a path it never indexed.
     public static func spotlightAttributes(of path: String) -> [String: Any]? {
-        guard let item = MDItemCreate(nil, path as CFString) else { return nil }
-        let names = ["kMDItemContentType", "kMDItemLastUsedDate", "kMDItemUseCount"] as CFArray
+        guard let item = MDItemCreate(nil, path as CFString),
+              let names = MDItemCopyAttributeNames(item) else { return nil }
         return MDItemCopyAttributes(item, names) as? [String: Any]
     }
 
@@ -228,12 +230,13 @@ public struct MetadataReader: Sendable {
                                          .contentAccessDateKey, .addedToDirectoryDateKey]
         let values = try? url.resourceValues(forKeys: keys)
 
-        // For a path it never indexed, Spotlight still answers, with `kMDItemFS*` attributes and a
-        // last-used date it made up from the write time. A content type proves a real record.
+        // For a path it never indexed, Spotlight still answers, listing `kMDItemFS*` attributes
+        // only, and will make up a last-used date from the write time. A content type in the list
+        // proves a real record.
         let attributes = spotlight(path)
         let indexed = attributes?["kMDItemContentType"] != nil
-        let lastUsed = Self.lastUsedAttribute(of: path)
-            ?? (indexed ? attributes?["kMDItemLastUsedDate"] as? Date : nil)
+        let lastUsed = [Self.lastUsedAttribute(of: path),
+                        indexed ? attributes?["kMDItemLastUsedDate"] as? Date : nil].compactMap { $0 }.max()
 
         return UsageEvidence(
             lastUsed: lastUsed,
