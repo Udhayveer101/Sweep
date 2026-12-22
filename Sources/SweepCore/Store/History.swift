@@ -3,7 +3,8 @@ import Foundation
 /// Local-only, append-only record of every cleanup run.
 ///
 /// A history log is itself sensitive. It describes what was on the user's Mac, so it never
-/// leaves the machine, and the app has no networking code of any kind.
+/// leaves the machine: Sweep only downloads (threat definitions and its own updates), and sends
+/// nothing about the user's files.
 /// (Vault: Improvement Opportunities #7, plus its stated privacy caveat.)
 public actor HistoryStore {
     public let fileURL: URL

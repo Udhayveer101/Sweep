@@ -47,6 +47,10 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 xcrun stapler validate "$APP"
 xcrun stapler validate "$DMG"
 
+# The in-app updater refuses a download without this file. Written after stapling, which changes
+# the image, and with a bare filename so `shasum -c` works beside the download.
+(cd build && shasum -a 256 "Sweep-$VERSION.dmg" > "Sweep-$VERSION.dmg.sha256")
+
 # The decisive check: assess the app the way macOS will after a download. Quarantine is applied
 # to a throwaway copy so the build tree is left untouched.
 Q="$(mktemp -d)"
@@ -58,4 +62,6 @@ rm -rf "$Q"
 
 echo
 echo "Release ready: $DMG"
-shasum -a 256 "$DMG"
+cat "$DMG.sha256"
+echo "Publish both files, tagged exactly v$VERSION (the updater compares the tag to the app's version):"
+echo "  gh release create v$VERSION $DMG $DMG.sha256 --title \"Sweep $VERSION\" --notes-file <notes>"

@@ -38,6 +38,7 @@ final class AppModel {
 
     /// Protection runs as a scope of the same scan, not a separate app.
     let protection = ProtectionModel()
+    let updates = UpdateModel()
 
     private let orchestrator = ScanOrchestrator()
     private let historyStore = HistoryStore()
@@ -54,6 +55,12 @@ final class AppModel {
     var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.bytes } }
     var isBusy: Bool { phase == .scanning || phase == .cleaning }
 
+    /// False while quitting to install an update would cut work off or take away Put Back.
+    var safeToQuit: Bool {
+        !isBusy && !protection.isWorking
+            && !(phase == .done && undoResult == nil && cleanupReport?.recoverable == true)
+    }
+
     func items(in category: SweepCategory) -> [Item] {
         report?.categories.first { $0.category == category }?.items ?? []
     }
@@ -65,6 +72,7 @@ final class AppModel {
     // MARK: - Lifecycle
 
     func load() async {
+        updates.start()
         fullDiskAccess = FullDiskAccess.status()
         await protection.load()
         refreshStorage()

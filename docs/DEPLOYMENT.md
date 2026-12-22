@@ -66,6 +66,13 @@ the artifact name follows automatically, as in `Sweep-1.1.0.dmg`. The Git tag is
 marketing version (`v1.0.1` for the 1.0.1 release), and the GitHub release is named `Sweep 1.0.1`.
 Bump the plist, rebuild, tag; nothing else carries a version number.
 
+The in-app updater reads this repository's release list, so a release must have:
+
+- a tag that is exactly `v` plus `CFBundleShortVersionString`, or installs will report the update as failed;
+- both `Sweep-<version>.dmg` and `Sweep-<version>.dmg.sha256` (written by `make-release.sh` after
+  stapling), or the release is ignored;
+- a public repository. The feed is read without credentials.
+
 ## Signing status
 
 **Resolved at 1.0.1.** Releases are signed with `Developer ID Application: Udhayveer Singh

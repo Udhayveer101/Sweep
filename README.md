@@ -74,7 +74,8 @@ is sent anywhere: not names, not paths, not hashes, not contents.
 
 macOS 14 or later, on Apple Silicon or Intel. Sweep links against system frameworks plus YARA-X
 (BSD-3-Clause), which is bundled inside the app, so there is nothing to install separately.
-The only thing Sweep uses the network for is fetching threat definitions.
+Sweep uses the network for two things: fetching threat definitions, and asking GitHub once a day
+whether a newer release exists. An update is downloaded only when you click Update.
 
 Permissions: Sweep may ask for Desktop, Documents, and Downloads access. Full Disk Access is
 optional and only widens what macOS lets it see.

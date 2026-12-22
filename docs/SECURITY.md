@@ -104,8 +104,12 @@ Least privilege throughout:
   target in exchange for very little reach.
 - The scanner reads machine-wide locations (`/Library` persistence) but writes nothing there;
   SIP-protected paths are refused with an explanation rather than attempted.
-- Networking exists only to fetch threat definitions. Nothing about the user's files is ever
-  transmitted: not names, not paths, not hashes, not contents.
+- Networking exists for two things: fetching threat definitions, and asking GitHub's releases API
+  once a day whether a newer Sweep exists. Nothing about the user's files is ever transmitted: not
+  names, not paths, not hashes, not contents.
+- An update is installed only when the user clicks Update. The download must match its published
+  SHA-256, be signed as `com.sweep.app` by Sweep's own team, and pass Gatekeeper before it
+  replaces the app. The old copy is kept until the new one has started, and put back if it does not.
 - Full Disk Access is **optional**. Sweep detects its absence by probing (macOS offers no query
   API), explains what is affected, and works anyway.
 - Per-folder TCC prompts carry purpose strings specific to what Sweep does with that folder.

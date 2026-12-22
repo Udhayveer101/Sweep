@@ -787,6 +787,16 @@ struct SettingsView: View {
                     }
                     Button("Add…") { model.addProtectedPath() }
                 }
+                Section("Updates") {
+                    LabeledContent("Version \(Bundle.main.shortVersion)") {
+                        Button("Check for Updates…") { model.updates.checkNow() }
+                            .disabled(model.updates.isWorking)
+                    }
+                    Text(model.updates.available.map { "Sweep \($0.version) is available. Install it from the main window." }
+                         ?? model.updates.notice
+                         ?? "Sweep checks GitHub once a day and asks before installing anything.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Section("Advanced") {
                     Toggle("Show file paths and technical detail", isOn: $model.settings.showTechnicalDetail)
                         .onChange(of: model.settings.showTechnicalDetail) { model.saveSettings() }

@@ -32,6 +32,10 @@ final class ProtectionModel {
     /// these, it shows the user what is installed and what each one asked for.
     var browserExtensions: [BrowserExtension] = []
 
+    /// Files are being moved into or out of quarantine right now.
+    private var moving = false
+    var isWorking: Bool { phase != nil || updating || moving }
+
     private let scanner = MalwareScanner()
     private let quarantineStore = QuarantineStore()
     private let baselineStore = BaselineStore()
@@ -146,6 +150,8 @@ final class ProtectionModel {
     func quarantineSelected() async {
         let items = selectedFindings
         guard !items.isEmpty else { return }
+        moving = true
+        defer { moving = false }
         let running = Set(ProcessInventory.running().map(\.pid))
 
         var results: [QuarantineOutcome] = []
@@ -163,6 +169,8 @@ final class ProtectionModel {
     }
 
     func restore(_ entry: QuarantineEntry) async {
+        moving = true
+        defer { moving = false }
         let outcome = await quarantineStore.restore(entry)
         outcomes = [outcome]
         quarantined = await quarantineStore.entries()
@@ -170,6 +178,8 @@ final class ProtectionModel {
     }
 
     func discard(_ entry: QuarantineEntry) async {
+        moving = true
+        defer { moving = false }
         let outcome = await quarantineStore.discard(entry)
         outcomes = [outcome]
         quarantined = await quarantineStore.entries()

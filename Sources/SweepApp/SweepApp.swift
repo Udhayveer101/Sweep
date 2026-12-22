@@ -15,6 +15,10 @@ struct SweepApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updates.checkNow() }
+                    .disabled(model.updates.isWorking)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Scan") { model.startScan() }
                     .keyboardShortcut("r", modifiers: .command)
@@ -32,14 +36,18 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Group {
-            switch model.phase {
-            case .idle: HomeView()
-            case .scanning: ScanningView()
-            case .results: ResultsView()
-            case .cleaning: CleaningView()
-            case .done: DoneView()
+        VStack(spacing: 0) {
+            UpdateBanner()
+            Group {
+                switch model.phase {
+                case .idle: HomeView()
+                case .scanning: ScanningView()
+                case .results: ResultsView()
+                case .cleaning: CleaningView()
+                case .done: DoneView()
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(.smooth(duration: 0.25), value: model.phase)
         .alert("Something went wrong",
