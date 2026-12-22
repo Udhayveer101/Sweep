@@ -75,3 +75,40 @@ struct RecheckTests {
         #expect(f.executor().run(items: [item]).outcomes.first?.status == .trashed)
     }
 }
+
+@Suite("Folders that hold something protected")
+struct HeldInsideTests {
+
+    @Test("A key folder or photo library nested inside keeps the whole folder",
+          arguments: ["deep/er/.ssh/id_ed25519", "old/Family.photoslibrary/db.bin", "x/Keychains/a.db"])
+    func nestedNames(inside: String) {
+        let f = Fixture()
+        let child = f.file("Library/Caches/app/" + inside, bytes: 4096)
+        let report = f.executor().run(items: [scanned(f.root + "/Library/Caches/app")])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(report.outcomes.first?.reason?.contains("never removes") == true)
+        #expect(FS.exists(child))
+    }
+
+    @Test("A path the user protected keeps every folder above it")
+    func userListed() {
+        let f = Fixture()
+        let child = f.file("Library/Caches/app/keep/me.bin", bytes: 4096)
+        var policy = SafetyPolicy()
+        policy.userProtectedPaths = [f.root + "/Library/Caches/app/keep"]
+        let engine = SafetyEngine(home: f.root, policy: policy)
+        let report = f.executor(engine).run(items: [scanned(f.root + "/Library/Caches/app")])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(report.outcomes.first?.reason?.contains("protected list") == true)
+        #expect(FS.exists(child))
+    }
+
+    @Test("A folder above a fixed protected location is refused")
+    func fixedLocation() {
+        let f = Fixture()
+        let child = f.file("Library/Keychains/login.db", bytes: 4096)
+        let report = f.executor().run(items: [scanned(f.root + "/Library")])
+        #expect(report.outcomes.first?.status == .skipped)
+        #expect(FS.exists(child))
+    }
+}

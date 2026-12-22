@@ -59,8 +59,8 @@ public struct CleanupExecutor: Sendable {
         // The whole tree, with no cap on depth or files: whatever is not looked at here would
         // be removed unseen. Only time is capped, and running out leaves the item alone.
         let walk = FS.aggregate(item.path, limits: FS.WalkLimits(
-            maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds))
-        if let reason = unseen(walk) { return .blocked(reason) }
+            maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds), watch: Self.keep)
+        if let reason = holdsProtected(item.path, walk) ?? unseen(walk) { return .blocked(reason) }
 
         let changed = Check.blocked(SafetyEngine.Refusal.changed.rawValue)
         guard let scanned = item.measured else {
