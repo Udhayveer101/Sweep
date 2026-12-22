@@ -358,6 +358,9 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                if !model.protection.waitingRules.isEmpty || model.protection.approvalNote != nil {
+                    RuleApprovalSection()
+                }
                 if let report = model.protection.report {
                     let verdict = model.protection.verdict(for: report)
                     if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
@@ -376,6 +379,9 @@ struct ProtectionDetailView: View {
                         ForEach(ProtectionVerdict.systemLines(model.protection.system,
                                                               xprotect: model.protection.xprotect),
                                 id: \.self) { Text($0).font(.callout) }
+                        Text(ProtectionVerdict.profilesLimit)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if ProtectionVerdict.advisesAfterAHit(flagged: model.protection.threatPaths.count,
@@ -485,6 +491,39 @@ struct ProtectionListSections: View {
                     Text("Reading startup items, update settings and logs…").font(.callout)
                 }
             }
+        }
+    }
+}
+
+/// Rule files Sweep will not use until the user approves them.
+struct RuleApprovalSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var pending: RuleApproval.File?
+
+    var body: some View {
+        Section("Rule files not used") {
+            ForEach(model.protection.waitingRules) { file in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name)
+                        Text(file.reason).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Approve…") { pending = file }
+                        .accessibilityLabel("Approve \(file.name)")
+                }
+            }
+            if let note = model.protection.approvalNote {
+                Text(note).font(.callout)
+            }
+        }
+        .confirmationDialog("Approve this rule file?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { file in
+            Button("Approve") { Task { await model.protection.approve(file) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { file in
+            Text(RuleApproval.question(for: file))
         }
     }
 }

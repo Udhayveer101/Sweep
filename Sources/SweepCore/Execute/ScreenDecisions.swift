@@ -48,3 +48,8 @@ extension ProtectionVerdict {
                                  weaknesses: weaknesses, unchecked: unchecked)
     }
 }
+
+extension ProtectionVerdict {
+    /// A standing limit, said beside the results. It does not change the verdict.
+    public static let profilesLimit = "Sweep cannot list configuration profiles installed for the whole Mac, because that needs an administrator."
+}

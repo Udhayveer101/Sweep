@@ -66,6 +66,9 @@ final class ProtectionModel {
 
     /// What is new or gone since the last check. Nil when this check handed over nothing to compare.
     private(set) var comparison: SinceLastCheck?
+    /// Rule files the last check left out for want of approval, and what became of an approval.
+    private(set) var waitingRules: [RuleApproval.File] = []
+    private(set) var approvalNote: String?
     /// The user's trust rules as a check may use them.
     var trustRules: () -> [TrustRule] = { [] }
 
@@ -131,6 +134,8 @@ final class ProtectionModel {
         guard !isScanning else { return }
         report = nil
         comparison = nil
+        waitingRules = []
+        approvalNote = nil
         outcomes = []
         selection = []
         let id = run.start()
@@ -146,6 +151,7 @@ final class ProtectionModel {
         var context: ProtectionContext
         var rulesLoaded: Bool
         var problems: [String]
+        var waiting: [RuleApproval.File]
         var xprotect: XProtectStatus
         var system: SystemProtection
     }
@@ -167,12 +173,14 @@ final class ProtectionModel {
                                            quarantined: held),
                 rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty,
                 problems: engine.failedSets.map { "\($0.name): \($0.reason)" },
+                waiting: engine.unusedSets.map { RuleApproval.File(name: $0.name, path: $0.path, reason: $0.reason) },
                 xprotect: blocked,
                 system: SystemProtection.check())
         }.value
         guard !Task.isCancelled, run.id == id else { return }
         definitions = prepared.context.definitions.version
         ruleSetProblems = prepared.problems
+        waitingRules = prepared.waiting
         xprotect = prepared.xprotect
         system = prepared.system
 
@@ -229,6 +237,11 @@ final class ProtectionModel {
         guard !findings.contains(where: { $0.path == finding.path }) else { return }
         flaggedPaths.remove(finding.path)
         threatPaths.remove(finding.path)
+    }
+
+    func approve(_ file: RuleApproval.File) async {
+        let approved = await Task.detached { YaraEngine.approveRuleFile(file.path) }.value
+        (waitingRules, approvalNote) = RuleApproval.result(of: file, approved: approved, waiting: waitingRules)
     }
 
     // MARK: - Remediation
