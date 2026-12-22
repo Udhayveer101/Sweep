@@ -64,6 +64,8 @@ final class ProtectionModel {
     var isScanning: Bool { run.isRunning }
     var isWorking: Bool { isScanning || updating || moving }
 
+    /// What is new or gone since the last check. Nil when this check handed over nothing to compare.
+    private(set) var comparison: SinceLastCheck?
     /// The user's trust rules as a check may use them.
     var trustRules: () -> [TrustRule] = { [] }
 
@@ -128,6 +130,7 @@ final class ProtectionModel {
     func startScan(priority: TaskPriority = .userInitiated) {
         guard !isScanning else { return }
         report = nil
+        comparison = nil
         outcomes = []
         selection = []
         let id = run.start()
@@ -181,7 +184,10 @@ final class ProtectionModel {
             }
             // A stopped scan's report is partial and must not read as a result.
             guard run.finish(run: id, cancelled: result.cancelled) else { return }
-            report = result
+            // The snapshot holds startup command lines, so nothing keeps it past the comparison.
+            var kept = result
+            kept.snapshot = nil
+            report = kept
             selection = Set(result.findings.filter(\.autoSelected).map(\.id))
             flaggedPaths = Set(result.findings.map(\.path))
             threatPaths = Set(result.threats.map(\.path))
@@ -190,6 +196,14 @@ final class ProtectionModel {
             // silently re-baselining would trust anything that arrived since.
             baselineStore.establishIfNeeded(from: result, rulesLoaded: prepared.rulesLoaded)
             refreshWarnings()
+
+            if let snapshot = result.snapshot {
+                let shown = await Task.detached {
+                    SinceLastCheck(ScanStore().update(with: snapshot), complete: snapshot.complete)
+                }.value
+                guard run.id == id else { return }
+                comparison = shown
+            }
         } catch is MalwareScanner.AlreadyScanning {
             run.fail("Another malware check was still running. Wait a moment, then check again.", run: id)
         } catch {

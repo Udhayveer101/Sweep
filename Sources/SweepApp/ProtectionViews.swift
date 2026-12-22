@@ -398,6 +398,9 @@ struct ProtectionDetailView: View {
                         ForEach(review) { ReviewRow(finding: $0) }
                     }
                 }
+                if let comparison = model.protection.comparison {
+                    SinceLastCheckSection(comparison: comparison)
+                }
                 let unchecked = model.protection.findings.filter { $0.threat == .unknown }
                 if !unchecked.isEmpty {
                     Section("Not checked") {
@@ -480,6 +483,35 @@ struct ProtectionListSections: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Reading startup items, update settings and logs…").font(.callout)
+                }
+            }
+        }
+    }
+}
+
+/// What changed since the check before this one.
+struct SinceLastCheckSection: View {
+    let comparison: SinceLastCheck
+    @State private var expanded = false
+
+    var body: some View {
+        Section("Since the last check") {
+            if let problem = comparison.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            Text(comparison.note).font(.callout).fixedSize(horizontal: false, vertical: true)
+            if !comparison.rows.isEmpty {
+                DisclosureGroup("\(comparison.rows.count) change(s)", isExpanded: $expanded) {
+                    ForEach(comparison.rows) { row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.title).font(.callout.weight(.medium))
+                            ForEach([row.path, row.program.map { "Runs \($0)" }].compactMap { $0 }, id: \.self) {
+                                Text($0).font(.callout).foregroundStyle(.tertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
             }
         }
