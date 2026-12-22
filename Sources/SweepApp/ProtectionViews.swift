@@ -98,17 +98,18 @@ struct ProtectionStatusRow: View {
     }
 
     private func icon(_ report: MalwareReport) -> String {
-        if !report.threats.isEmpty { return "exclamationmark.shield.fill" }
+        if !report.threats.isEmpty || model.protection.selfProblem != nil { return "exclamationmark.shield.fill" }
         return report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled"
     }
 
     private func tint(_ report: MalwareReport) -> Color {
-        if !report.threats.isEmpty { return .orange }
+        if !report.threats.isEmpty || model.protection.selfProblem != nil { return .orange }
         return report.isTrulyClean ? .green : .secondary
     }
 
     private func headline(_ report: MalwareReport) -> String {
-        report.threats.isEmpty
+        if model.protection.selfProblem != nil { return "Sweep itself needs checking" }
+        return report.threats.isEmpty
             ? "No known threats found"
             : "\(report.threats.count) item(s) worth reviewing"
     }
@@ -117,6 +118,12 @@ struct ProtectionStatusRow: View {
         var parts = ["\(report.coverage.artifactsExamined) program(s) checked"]
         if !report.coverage.unreadable.isEmpty {
             parts.append("\(report.coverage.unreadable.count) location(s) not checked")
+        }
+        if let partial = report.coverage.unchecked, !partial.isEmpty {
+            parts.append("\(partial.count) item(s) not fully checked")
+        }
+        if let offline = report.coverage.revocationUnchecked {
+            parts.append("\(offline) certificate(s) not checked for revocation")
         }
         if let definitions = protection.definitions {
             parts.append(definitions.isStale() ? "definitions out of date" : "definitions current")
@@ -141,6 +148,12 @@ struct ProtectionSummary: View {
         let protection = model.protection
         if let report = protection.report, !protection.hasThreats {
             VStack(alignment: .leading, spacing: 6) {
+                if let selfProblem = protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled")
                         .foregroundStyle(report.isTrulyClean ? .green : .secondary)
@@ -183,6 +196,12 @@ struct ProtectionSummary: View {
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
             text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
+        }
+        if let partial = report.coverage.unchecked, !partial.isEmpty {
+            text += " \(partial.count) item(s) could not be checked completely."
+        }
+        if let offline = report.coverage.revocationUnchecked {
+            text += " Apple could not be asked whether \(offline) developer certificate(s) have been withdrawn, usually because this Mac is offline."
         }
         if report.cancelled { text += " The scan was stopped early, so this is a partial result." }
         return text
@@ -586,6 +605,11 @@ struct ProtectionFooter: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
+                if let selfProblem = model.protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
                 if let definitions = model.protection.definitions {
                     Text("Definitions: \(definitions.summary)"
                          + (definitions.trust == .unverified

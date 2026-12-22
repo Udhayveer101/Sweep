@@ -30,6 +30,8 @@ final class ProtectionModel {
     var updating = false
     var updateProblems: [(feed: String, reason: String)] = []
     var errorMessage: String?
+    /// Set when Sweep's own signature no longer checks out. Shown before any verdict.
+    var selfProblem: String?
     /// Set when rule sets failed to load, so the UI can say the scan was narrower than intended.
     var ruleSetProblems: [String] = []
     /// Browser extensions found on this Mac. Inventory only — Sweep reaches no verdict about
@@ -51,9 +53,20 @@ final class ProtectionModel {
     var selectedFindings: [Finding] { threats.filter { selection.contains($0.id) } }
 
     func load() async {
+        await checkSelf()
         xprotect = XProtectStatus.read()
         definitions = DefinitionsStore.load().version
         await refreshQuarantine()
+    }
+
+    private func checkSelf() async {
+        selfProblem = await Task.detached { CodeSignatureInspector.selfProblem() }.value
+        guard let selfProblem else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Check this copy of Sweep"
+        alert.informativeText = selfProblem
+        alert.runModal()
     }
 
     private func refreshQuarantine() async {
@@ -106,7 +119,7 @@ final class ProtectionModel {
             definitions: store,
             baseline: baselineStore.load(),
             yara: engine.isLoaded ? engine : nil,
-            appleBlockedExtensions: Set(blocked.blockedExtensions),
+            appleBlockedExtensions: blocked.blockedExtensions,
             quarantined: await quarantineStore.heldDigests())
 
         await loadBrowserExtensions()
@@ -121,10 +134,8 @@ final class ProtectionModel {
 
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
-            if !baselineStore.exists {
-                let hashes = Set(result.findings.compactMap(\.cdhash))
-                baselineStore.establish(cdhashes: hashes)
-            }
+            baselineStore.establishIfNeeded(from: result,
+                                            rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty)
         } catch is MalwareScanner.AlreadyScanning {
             errorMessage = "A protection scan is already running."
             phase = nil
