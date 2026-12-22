@@ -4,10 +4,24 @@ import Foundation
 public struct OutsideRoots: Sendable {
     /// `/Library/Developer/CoreSimulator`.
     public var simulators: String?
-    public init(simulators: String? = nil) {
+    /// The per-user `$TMPDIR`.
+    public var temporary: String?
+    /// `/Users/Shared`.
+    public var shared: String?
+    public var soundLibraries: [String]
+    public init(simulators: String? = nil, temporary: String? = nil, shared: String? = nil,
+                soundLibraries: [String] = []) {
         self.simulators = simulators
+        self.temporary = temporary
+        self.shared = shared
+        self.soundLibraries = soundLibraries
     }
-    public static let system = OutsideRoots(simulators: "/Library/Developer/CoreSimulator")
+    public static let system = OutsideRoots(
+        simulators: "/Library/Developer/CoreSimulator",
+        temporary: FS.normalize(NSTemporaryDirectory()),
+        shared: "/Users/Shared",
+        soundLibraries: ["/Library/Application Support/GarageBand", "/Library/Application Support/Logic",
+                         "/Library/Audio/Apple Loops"])
 }
 
 extension Item {
@@ -115,6 +129,12 @@ extension DeveloperJunkScanner {
             ("anaconda3/pkgs", "Conda packages", false, download),
             ("miniforge3/pkgs", "Conda packages", false, download),
             (".ollama/models", "Ollama models", false, model),
+            (".android/avd", "Android virtual devices", false, "Each holds that device's apps and data."),
+            ("Library/Android/sdk/system-images", "Android system images", false, download),
+            ("go/pkg/mod", "Go modules", false, download),
+            (".rustup/toolchains", "Rust toolchain", true, download),
+            (".nvm/versions/node", "Node.js", true, "Also removes what was installed globally for this version."),
+            (".pyenv/versions", "Python", true, "Also removes the packages installed into this version."),
         ]
     }()
 
@@ -230,7 +250,7 @@ extension ScanContext {
     func showOnly(_ path: String, category: SweepCategory, name: String, how: String,
                   into result: inout CategoryResult) {
         guard let meta = FS.meta(path), meta.isDirectory, safety.pathRefusal(of: path) != .userProtected,
-              !FS.containsSymlink(path, upTo: FS.isDescendant(path, of: home) ? home : "/") else { return }
+              !(FS.isDescendant(path, of: home) && FS.containsSymlink(path, upTo: home)) else { return }
         // A rough size is enough here, so the time is capped.
         var capped = limits
         capped.maxSeconds = 2
@@ -275,5 +295,39 @@ extension CacheScanner {
         ctx.showOnly(ctx.path("Library/Group Containers/UBF8T346G9.Office/Library/Caches"), category: category,
                      name: "Microsoft Office shared cache",
                      how: "Office's own cache. Remove it in Finder with every Office app closed.", into: &result)
+    }
+}
+
+extension DeveloperJunkScanner {
+    func largeStores(_ ctx: ScanContext, into result: inout CategoryResult) {
+        if let path = ctx.outside.temporary {
+            ctx.showOnly(path, category: category, name: "Temporary files",
+                         how: "Apps are using some of these. macOS clears them itself, and a restart clears more.",
+                         into: &result)
+        }
+        if let path = ctx.outside.simulators {
+            ctx.showOnly(path, category: category, name: "Simulator runtimes",
+                         how: "Remove them in Xcode: Settings, Components.", into: &result)
+        }
+        // A removed Docker's data is for the leftover scanner.
+        if ctx.installed.owner(of: "com.docker.docker") == .installed {
+            ctx.showOnly(ctx.path("Library/Containers/com.docker.docker/Data"), category: category, name: "Docker data",
+                         how: "Images, containers and volumes. Clean it in Docker Desktop or with docker system prune.",
+                         into: &result)
+        }
+    }
+}
+
+extension LargeFileScanner {
+    func sharedStores(_ ctx: ScanContext, into result: inout CategoryResult) {
+        if let path = ctx.outside.shared {
+            ctx.showOnly(path, category: category, name: "Shared folder",
+                         how: "Used by every account on this Mac. Look in Finder; Relocated Items are files a macOS update moved aside.",
+                         into: &result)
+        }
+        for path in ctx.outside.soundLibraries {
+            ctx.showOnly(path, category: category, name: "Sound library: \((path as NSString).lastPathComponent)",
+                         how: "Remove sounds in GarageBand or Logic, with the Sound Library Manager.", into: &result)
+        }
     }
 }

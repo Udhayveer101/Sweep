@@ -130,7 +130,8 @@ struct LocationsTests {
         var ctx = f.context()
         #expect(await later(DeveloperJunkScanner(), ctx).isEmpty)
         ctx.outside = OutsideRoots(simulators: f.root + "/sim")
-        let items = await later(DeveloperJunkScanner(), ctx)
+        // The runtimes folder itself also gets a display-only row.
+        let items = await later(DeveloperJunkScanner(), ctx).filter { $0.displayOnly != true }
         #expect(items.map(\.displayName) == ["Simulator: Old (iOS-15-0)"])
         #expect(items.map(\.risk) == [.review])
     }
@@ -194,5 +195,30 @@ struct LocationsTests {
         let report = f.executor().run(items: [item])
         #expect(report.outcomes.map(\.status) == [.skipped])
         #expect(FS.exists(path))
+    }
+
+    @Test("Large stores in home are review; those outside are shown only and refused")
+    func largeStores() async {
+        let f = Fixture(), outside = Fixture()
+        for path in [".android/avd/a", "Library/Android/sdk/system-images/a", "go/pkg/mod/a",
+                     ".rustup/toolchains/stable/a", ".nvm/versions/node/v20/a", ".pyenv/versions/3.12/a",
+                     "Library/Containers/com.docker.docker/Data/vm"] {
+            f.file(path)
+        }
+        ["tmp/a", "sim/a", "Shared/a", "GarageBand/a"].forEach { outside.file($0) }
+        var ctx = f.context(now: future, installed: InstalledApps(bundleIDs: ["com.docker.docker"], names: ["docker"]))
+        ctx.outside = OutsideRoots(simulators: outside.root + "/sim", temporary: outside.root + "/tmp",
+                                   shared: outside.root + "/Shared", soundLibraries: [outside.root + "/GarageBand"])
+        let developer = await later(DeveloperJunkScanner(), ctx)
+        let kept = developer.filter { $0.displayOnly != true }
+        #expect(kept.count == 6)
+        #expect(kept.allSatisfy { $0.category == .developerJunk && $0.risk == .review && !$0.autoSelected })
+        let shown = developer.filter { $0.displayOnly == true } + (await later(LargeFileScanner(), ctx))
+        #expect(Set(shown.map(\.displayName)) == ["Temporary files", "Simulator runtimes", "Docker data",
+                                                  "Shared folder", "Sound library: GarageBand"])
+        #expect(shown.allSatisfy { $0.displayOnly == true && !$0.isSelectable && !$0.autoSelected })
+        let report = f.executor().run(items: shown)
+        #expect(report.outcomes.allSatisfy { $0.status == .skipped })
+        #expect(shown.allSatisfy { FS.exists($0.path) })
     }
 }

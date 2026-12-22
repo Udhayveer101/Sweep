@@ -239,6 +239,7 @@ public struct DeveloperJunkScanner: CleanupScanner {
         }
         reviewCaches(ctx, into: &result)
         unavailableSimulators(ctx, into: &result)
+        largeStores(ctx, into: &result)
         return result
     }
 }
@@ -421,6 +422,7 @@ public struct LargeFileScanner: CleanupScanner {
             walk(base, depth: 0, cutoff: cutoff, ctx: ctx, into: &result)
         }
         chatMedia(ctx, into: &result)
+        sharedStores(ctx, into: &result)
         result.items.sort { $0.bytes > $1.bytes }
         return result
     }
