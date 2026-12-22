@@ -8,28 +8,28 @@ struct HomeView: View {
 
     var body: some View {
         @Bindable var model = model
-        // The content scrolls and the history strip stays put, so a short window never clips
-        // the header and never produces two competing scroll areas.
         VStack(spacing: 0) {
             ScrollView(.vertical) {
-                VStack(spacing: 24) {
-                    BrandMark(size: 88)
-
-                    VStack(spacing: 8) {
+                VStack(spacing: 28) {
+                    // One idea per band, read top to bottom: what this is, the one action, then context.
+                    VStack(spacing: 14) {
+                        BrandMark(size: 72)
                         Text("Sweep")
-                            .font(.system(size: 34, weight: .semibold, design: .rounded))
-                        Text("Finds files your Mac no longer needs, explains why, and moves them to the Trash so you can change your mind.")
-                            .font(.callout)
+                            .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        Text("Find files your Mac no longer needs. Nothing is deleted until you say so, and everything goes to the Trash first.")
+                            .font(.title3)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 480)
                     }
+                    .reveal(0)
 
-                    // One scanning control group: Scan is the primary action, Protection is the
-                    // optional qualifier sitting beside it at the same height and baseline.
-                    HStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Button(action: model.startScan) {
-                            Text("Scan").frame(width: 120)
+                            Text("Scan My Mac")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 200, height: 30)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
@@ -39,41 +39,28 @@ struct HomeView: View {
                             isOn: Binding(
                                 get: { model.settings.protectionEnabled },
                                 set: { model.setProtectionEnabled($0) }),
-                            // Changing what a running scan covers halfway through would make the
-                            // result describe neither choice, so the control waits it out.
                             isEnabled: !model.isBusy)
-                    }
-
-                    Text(model.settings.protectionEnabled
-                         ? "Scans also check for malware. That takes a few minutes longer."
-                         : "Scans cover storage only.")
-                        .font(.footnote)
-                        .foregroundStyle(.tertiary)
-                        .animation(.smooth(duration: 0.25), value: model.settings.protectionEnabled)
-
-                    StoragePanel()
-
-                    if model.fullDiskAccess == .denied {
-                        PermissionBanner()
-                    }
-
-                    if let last = model.history.first {
-                        Text("Last cleanup \(last.finished.formatted(.relative(presentation: .named))), \(Format.bytes(last.verifiedBytesFreed)) freed.")
-                            .font(.footnote)
+                        Text(model.settings.protectionEnabled
+                             ? "Also checks for malware. Takes a few minutes longer."
+                             : "Storage only.")
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                     }
+                    .reveal(1)
+
+                    if model.fullDiskAccess == .denied {
+                        PermissionBanner().reveal(2)
+                    }
+
+                    StoragePanel().reveal(3)
                 }
-                // Top-anchored: the window opens showing the logo and title, never mid-page.
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 32)
-                .padding(.top, 28)
-                .padding(.bottom, 24)
+                .padding(.top, 36)
+                .padding(.bottom, 28)
             }
-            // Only bounces when there is genuinely more content than window.
             .scrollBounceBehavior(.basedOnSize)
 
-            // Separated from the scroll area, so content that scrolls past ends at a clear
-            // edge instead of colliding with the strip.
             if !model.history.isEmpty {
                 Divider()
                 HistoryStrip()
@@ -114,15 +101,12 @@ struct HistoryStrip: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if !model.history.isEmpty {
+        if let last = model.history.first {
             let total = model.history.reduce(0) { $0 + $1.verifiedBytesFreed }
-            HStack(spacing: 6) {
-                Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
-                Text("\(model.history.count) previous cleanup(s), \(Format.bytes(total)) freed in total.")
-                Text("Stored only on this Mac.").foregroundStyle(.tertiary)
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(Format.bytes(last.verifiedBytesFreed)) freed. \(Format.bytes(total)) in total.",
+                  systemImage: "clock.arrow.circlepath")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -140,7 +124,7 @@ struct ScanningView: View {
             Text("Looking through your home folder…")
                 .font(.title3)
             Text("Nothing is deleted during a scan.")
-                .font(.footnote)
+                .font(.callout)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -206,7 +190,7 @@ struct ResultsView: View {
                 // window frame in this single-window app.
                 HStack(spacing: 0) {
                     CategorySidebar()
-                        .frame(width: 270)
+                        .frame(width: 340)
                     Divider()
                     Group {
                         if let category = model.expandedCategory {
@@ -267,7 +251,7 @@ struct EmptyResultsView: View {
                 .frame(maxWidth: 420)
             if report.limitedByPermissions {
                 Text("Some locations were hidden from Sweep by macOS. Granting Full Disk Access would let it look in those too.")
-                    .font(.footnote)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
@@ -319,16 +303,21 @@ struct CategoryRow: View {
             .help(selectionHelp)
             .accessibilityLabel("\(result.category.title): \(selectionHelp)")
 
+            Image(systemName: result.category.symbol)
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 26)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(result.category.title)
+                Text(result.category.title).font(.body).lineLimit(1)
                 Text(subtitle)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             // A blocked category has no honest number to show, so it shows none.
             Text(result.wasBlocked && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
-                .font(.callout.monospacedDigit())
+                .font(.body.monospacedDigit())
                 .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
         }
         .padding(.vertical, 2)
@@ -368,9 +357,9 @@ struct ItemList: View {
         let result = model.result(for: category)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(category.title).font(.title2)
+                Text(category.title).font(.title.weight(.semibold))
                 Text(category.consequence)
-                    .font(.callout)
+                    .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let failure = result?.failure {
@@ -415,13 +404,13 @@ struct SkipSummary: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(skipped.prefix(50), id: \.self) { record in
                     Text("\(describe(record.reason)): \(record.path)")
-                        .font(.caption.monospaced())
+                        .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 if skipped.count > 50 {
-                    Text("…and \(skipped.count - 50) more.").font(.caption).foregroundStyle(.tertiary)
+                    Text("…and \(skipped.count - 50) more.").font(.callout).foregroundStyle(.tertiary)
                 }
             }
             .padding(.top, 4)
@@ -451,56 +440,79 @@ struct ItemRow: View {
     @State private var showDetail = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
                 Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
                                          set: { _ in model.toggle(item) }))
                     .labelsHidden()
                     .disabled(item.risk == .protected)
                     .accessibilityLabel("Select \(item.displayName)")
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayName).lineLimit(1).truncationMode(.middle)
-                    Text("\(item.fileCount) file(s) · last changed \(item.modified.formatted(.relative(presentation: .named)))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                // The picture answers "which app or file is this?" before any text is read.
+                Group {
+                    if let image = ItemOwner.icon(for: item) {
+                        Image(nsImage: image).resizable()
+                    } else {
+                        Image(systemName: item.category.symbol)
+                            .font(.title3)
+                            .foregroundStyle(.tint)
+                            .frame(width: 36, height: 36)
+                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
                 }
-                Spacer()
-                RiskBadge(risk: item.risk)
+                .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(ItemOwner.appName(for: item) ?? item.displayName)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("\(item.category.kindLabel) · changed \(item.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 12)
+                if item.risk != .safe { RiskBadge(risk: item.risk) }
                 Text(Format.bytes(item.bytes))
-                    .font(.callout.monospacedDigit())
+                    .font(.body.monospacedDigit())
                     .frame(minWidth: 72, alignment: .trailing)
                 Button {
-                    showDetail.toggle()
+                    withAnimation(.smooth(duration: 0.25)) { showDetail.toggle() }
                 } label: {
-                    Image(systemName: showDetail ? "chevron.up" : "info.circle")
+                    Image(systemName: showDetail ? "chevron.up.circle" : "info.circle").imageScale(.large)
                 }
                 .buttonStyle(.borderless)
+                .help("Why Sweep suggests this")
                 .accessibilityLabel("Why Sweep suggests this")
             }
 
             if showDetail {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.displayName).font(.callout).foregroundStyle(.secondary)
+                    Text("\(item.fileCount) file(s)").font(.callout).foregroundStyle(.secondary)
                     ConfidenceRow(confidence: item.confidence)
                     ForEach(item.rationale, id: \.self) { r in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(r.rule).font(.caption.bold()).frame(width: 110, alignment: .leading)
-                            Text(r.detail).font(.caption).foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(r.rule).font(.callout.bold()).frame(width: 120, alignment: .leading)
+                            Text(r.detail).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     if model.settings.showTechnicalDetail {
-                        Text(item.path).font(.caption.monospaced()).foregroundStyle(.tertiary)
+                        Text(item.path).font(.callout.monospaced()).foregroundStyle(.tertiary)
                             .textSelection(.enabled)
                     }
-                    Button("Reveal in Finder") { model.reveal(item.path) }
+                    Button("Show in Finder") { model.reveal(item.path) }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .font(.callout)
                 }
-                .padding(.leading, 30)
+                .padding(.leading, 84)
                 .padding(.bottom, 4)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .padding(.vertical, 4)
         .contextMenu {
             Button("Reveal in Finder") { model.reveal(item.path) }
             Button("Copy Path") {
@@ -516,9 +528,9 @@ struct RiskBadge: View {
 
     var body: some View {
         Text(label)
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
             .background(color.opacity(0.15), in: Capsule())
             .foregroundStyle(color)
             .accessibilityLabel("Risk: \(label)")
@@ -550,32 +562,36 @@ struct ResultsFooter: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(model.selectedItems.count) item(s) selected, \(Format.bytes(model.selectedBytes))")
-                    .font(.callout.monospacedDigit())
-                if let report = model.report {
-                    Text(footnote(report)).font(.caption).foregroundStyle(.secondary)
-                }
+                Text(Format.bytes(model.selectedBytes))
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .contentTransition(.numericText())
+                    .animation(.smooth(duration: 0.3), value: model.selectedBytes)
+                Text("\(model.selectedItems.count) item(s) selected" + extra)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button(model.selection.isEmpty ? "Select Recommended" : "Clear Selection") {
                 model.selection.isEmpty ? model.selectRecommended() : model.clearSelection()
             }
+            .buttonStyle(.link)
             Button("Start Over") { model.reset() }
             Button(model.settings.deletePermanently ? "Delete…" : "Move to Trash…") {
                 confirming = true
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(model.selectedItems.isEmpty)
             .keyboardShortcut(.defaultAction)
         }
         .padding(16)
     }
 
-    private func footnote(_ report: ScanReport) -> String {
-        var parts = ["Found \(Format.bytes(report.totalBytes)) in total"]
-        if report.limitedByPermissions { parts.append("some locations were hidden by macOS") }
-        if report.partial { parts.append("the scan finished only partly") }
-        return parts.joined(separator: " · ") + "."
+    private var extra: String {
+        guard let report = model.report else { return "" }
+        if report.limitedByPermissions { return ". Some locations were hidden by macOS." }
+        if report.partial { return ". The scan finished only partly." }
+        return ""
     }
 }
 
@@ -592,14 +608,14 @@ struct CleaningView: View {
                     .frame(width: 320)
                 Text(progress.current).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).frame(width: 320)
-                Text("\(progress.completed) of \(progress.total)").font(.caption).foregroundStyle(.tertiary)
+                Text("\(progress.completed) of \(progress.total)").font(.callout).foregroundStyle(.tertiary)
             } else {
                 ProgressView().controlSize(.large)
                 Text("Cleaning up…").font(.title3)
             }
             Button("Stop", role: .cancel) { model.cancelCleanup() }
             Text("Stopping keeps whatever has already been moved to the Trash.")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.callout).foregroundStyle(.tertiary)
             Spacer()
         }
         .padding(32)
@@ -672,7 +688,7 @@ struct UndoBanner: View {
                 if !result.failed.isEmpty {
                     ForEach(result.failed, id: \.path) { failure in
                         Text("\(( failure.path as NSString).lastPathComponent): \(failure.reason)")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 }
             } else {
@@ -689,7 +705,7 @@ struct UndoBanner: View {
                     }
                 }
                 Text("This stays available while you are on this screen. Afterwards the items remain in the Trash, so you can still recover them there until you empty it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .padding(16)
@@ -711,7 +727,7 @@ struct ProblemList: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(outcome.displayName)
                         Text(outcome.reason ?? "No reason recorded.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -734,8 +750,8 @@ struct SucceededList: View {
                         Text(outcome.displayName).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text(outcome.status == .deleted ? "deleted" : "in Trash")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(Format.bytes(outcome.bytes)).font(.caption.monospacedDigit())
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text(Format.bytes(outcome.bytes)).font(.callout.monospacedDigit())
                     }
                 }
             }
@@ -757,10 +773,10 @@ struct SettingsView: View {
             Form {
                 Section("Protected paths") {
                     Text("Sweep never touches these, on top of the locations it always protects.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                     ForEach(model.settings.protectedPaths, id: \.self) { path in
                         HStack {
-                            Text(path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                            Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button("Remove") {
                                 model.settings.protectedPaths.removeAll { $0 == path }
@@ -778,7 +794,7 @@ struct SettingsView: View {
                            isOn: $model.settings.deletePermanently)
                         .onChange(of: model.settings.deletePermanently) { model.saveSettings() }
                     Text("Leaving this off is what makes a mistaken cleanup recoverable.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
@@ -806,7 +822,7 @@ struct HistoryView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.finished.formatted(date: .abbreviated, time: .shortened))
                             Text("\(Format.bytes(report.verifiedBytesFreed)) freed · \(report.succeeded.count) removed · \(report.problems.count) left alone")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -821,7 +837,7 @@ struct HistoryView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(outcome.displayName).lineLimit(1).truncationMode(.middle)
                             Text("\(outcome.category.title) · \(Format.bytes(outcome.bytes)) · \(outcome.status.rawValue)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -856,7 +872,7 @@ struct BlockedRootNotice: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(roots, id: \.self) { root in
                     Text(root)
-                        .font(.caption.monospaced())
+                        .font(.callout.monospaced())
                         .foregroundStyle(.tertiary)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -882,9 +898,9 @@ struct ConfidenceRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Confidence").font(.caption.bold()).frame(width: 110, alignment: .leading)
+            Text("Confidence").font(.callout.bold()).frame(width: 110, alignment: .leading)
             Text("\(strength): \(explanation)")
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -925,7 +941,7 @@ struct StoragePanel: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("This Mac").font(.headline)
+                Text("Storage").font(.headline)
                 Spacer()
                 Button("What Sweep covers…") { model.showingCoverage = true }
                     .buttonStyle(.link)
@@ -933,21 +949,13 @@ struct StoragePanel: View {
             }
 
             if let storage = model.storage {
-                HStack(spacing: 18) {
-                    figure("Capacity", storage.totalCapacity)
-                    figure("Used", storage.usedCapacity)
-                    figure("Free", storage.freeCapacity)
-                }
-                if storage.reclaimableByMacOS > 0 {
-                    Text("Free space includes \(Format.bytes(storage.reclaimableByMacOS)) macOS can reclaim by itself: caches, local snapshots and files already stored in iCloud. Counting it as free is what System Settings does too.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Read from this volume \(storage.measuredAt.formatted(date: .omitted, time: .standard)).")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityLabel("Figures read at \(storage.measuredAt.formatted(date: .omitted, time: .standard))")
+                ProgressView(value: Double(storage.usedCapacity), total: Double(max(storage.totalCapacity, 1)))
+                    .accessibilityHidden(true)
+                Text("\(Format.bytes(storage.freeCapacity)) free of \(Format.bytes(storage.totalCapacity))")
+                    .font(.body.monospacedDigit())
+                    .help(storage.reclaimableByMacOS > 0
+                          ? "Free space includes \(Format.bytes(storage.reclaimableByMacOS)) macOS can reclaim by itself, the same way System Settings counts it."
+                          : "")
             } else {
                 Label(model.storageError ?? "Storage information is unavailable.",
                       systemImage: "exclamationmark.triangle")
@@ -956,21 +964,13 @@ struct StoragePanel: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: 560, alignment: .leading)
+        .frame(maxWidth: 480, alignment: .leading)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
         // Every appearance of this panel re-reads the system figures.
         .onAppear { model.refreshStorage() }
         .sheet(isPresented: $model.showingCoverage) {
             CoverageSheet().onAppear { model.refreshStorage() }
         }
-    }
-
-    private func figure(_ label: String, _ bytes: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(Format.bytes(bytes)).font(.callout.monospacedDigit())
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1002,7 +1002,7 @@ struct CoverageSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if !entry.sweepCategories.isEmpty {
                         Text("Sweep looks at: " + entry.sweepCategories.map(\.title).joined(separator: ", "))
-                            .font(.caption)
+                            .font(.callout)
                             .foregroundStyle(.tertiary)
                     }
                 }
@@ -1025,7 +1025,7 @@ struct CoverageBadge: View {
 
     var body: some View {
         Text(label)
-            .font(.caption2.weight(.medium))
+            .font(.callout.weight(.medium))
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(color.opacity(0.15), in: Capsule())
             .foregroundStyle(color)

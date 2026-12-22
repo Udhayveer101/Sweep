@@ -4,3 +4,5 @@ build/
 *.xcodeproj
 graphify-out/
 .impeccable/
+.claude/
+.mcp.json

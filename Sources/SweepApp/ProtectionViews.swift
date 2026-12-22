@@ -81,7 +81,7 @@ struct ProtectionStatusRow: View {
                 Text(headline(report))
                     .font(.callout)
                 Text(detail(report, protection))
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -149,21 +149,21 @@ struct ProtectionSummary: View {
                         .font(.headline)
                 }
                 Text(coverage(report))
-                    .font(.footnote)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let definitions = protection.definitions {
                     Text(definitionsLine(definitions))
-                        .font(.footnote)
+                        .font(.callout)
                         .foregroundStyle(definitions.isStale() ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
                 } else {
                     Text("No threat definitions have been downloaded yet, so only macOS's own signals were used.")
-                        .font(.footnote)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
                 if let xprotect = protection.xprotect {
                     Text("macOS protection: \(xprotect.summary)")
-                        .font(.footnote)
+                        .font(.callout)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -227,17 +227,17 @@ struct BrowserExtensionsSection: View {
                             HStack(spacing: 6) {
                                 Text(entry.name).font(.callout)
                                 Text(entry.browser)
-                                    .font(.caption2)
+                                    .font(.callout)
                                     .foregroundStyle(.secondary)
                                 if !entry.hasUpdateURL {
                                     Text("no update source")
-                                        .font(.caption2)
+                                        .font(.callout)
                                         .foregroundStyle(.orange)
                                 }
                             }
                             if let detail = permissionSummary(entry) {
                                 Text(detail)
-                                    .font(.caption)
+                                    .font(.callout)
                                     .foregroundStyle(.tertiary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -245,7 +245,7 @@ struct BrowserExtensionsSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Text("Sweep does not judge browser extensions. This is a list of what is installed, so you can recognise anything you did not install yourself.")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -360,7 +360,7 @@ struct FindingRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(finding.displayName).font(.body.weight(.medium))
                     Text(finding.path)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -379,13 +379,13 @@ struct FindingRow: View {
                     expanded = isExpanded ? nil : finding.id
                 }
                 .buttonStyle(.link)
-                .font(.caption)
+                .font(.callout)
                 Button("Reveal in Finder") { model.protection.reveal(finding.path) }
                     .buttonStyle(.link)
-                    .font(.caption)
+                    .font(.callout)
                 if let pid = finding.runningPID {
                     Text("Running now (pid \(pid))")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
             }
@@ -400,20 +400,20 @@ struct FindingRow: View {
                                 .foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(signal.detail).font(.caption)
+                                Text(signal.detail).font(.callout)
                                 Text(signal.name.map { "\(signal.source): \($0)" } ?? signal.source)
-                                    .font(.caption2)
+                                    .font(.callout)
                                     .foregroundStyle(.tertiary)
                             }
                         }
                     }
                     if let persistence = finding.persistence {
                         Text("Startup entry: \(persistence.configPath)")
-                            .font(.caption2)
+                            .font(.callout)
                             .foregroundStyle(.tertiary)
                     }
                     Text(finding.threat.meaning)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
                 }
@@ -433,13 +433,13 @@ struct ThreatBadge: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(threat.title)
-                .font(.caption.weight(.medium))
+                .font(.callout.weight(.medium))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(tint.opacity(0.18), in: Capsule())
                 .foregroundStyle(tint)
             Text(confidenceText)
-                .font(.caption2)
+                .font(.callout)
                 .foregroundStyle(.tertiary)
         }
         .accessibilityElement(children: .combine)
@@ -474,13 +474,13 @@ struct QuarantineRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.displayName).font(.body)
                 Text(entry.originalPath)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text("Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
                      + (entry.detectionName.map { ": \($0)" } ?? ""))
-                    .font(.caption2)
+                    .font(.callout)
                     .foregroundStyle(.tertiary)
             }
             Spacer()
@@ -503,7 +503,7 @@ struct OutcomeRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(outcome.displayName).font(.callout)
                 if let reason = outcome.reason {
-                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                    Text(reason).font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -540,21 +540,21 @@ struct ProtectionFooter: View {
                     Text("Definitions: \(definitions.summary)"
                          + (definitions.trust == .unverified
                             ? " — matches are shown for review, never removed automatically" : ""))
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(definitions.isStale() ? .orange : .secondary)
                 } else {
                     Text("No threat definitions downloaded yet.")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
                 if !model.protection.ruleSetProblems.isEmpty {
                     Text("Some rule sets did not load: \(model.protection.ruleSetProblems.joined(separator: "; "))")
-                        .font(.caption2)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
                 if !model.protection.restorable.isEmpty {
                     Text("\(model.protection.restorable.count) quarantined item(s) no longer match anything, so you can put them back.")
-                        .font(.caption2)
+                        .font(.callout)
                         .foregroundStyle(.green)
                 }
             }
