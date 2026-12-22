@@ -28,6 +28,11 @@ final class ProtectionModel {
     var removed: [QuarantineEntry] = []
     /// Set when the quarantine record cannot be read.
     var journalProblem: String?
+    /// How far each quarantine record can be believed. Unverified ones are restored only with
+    /// `confirmed: true`; tampered ones only with `restore(_:into:)`.
+    var entryTrust: [UUID: QuarantineTrust] = [:]
+    /// Files of Sweep's own that failed their signature, in words for the screen.
+    var tamperWarnings: [String] = []
     var xprotect: XProtectStatus?
     var definitions: DefinitionsVersion?
     /// Findings the user has selected to quarantine.
@@ -64,6 +69,7 @@ final class ProtectionModel {
         await checkSelf()
         xprotect = XProtectStatus.read()
         definitions = DefinitionsStore.load().version
+        refreshWarnings()
         await refreshQuarantine()
     }
 
@@ -77,7 +83,12 @@ final class ProtectionModel {
         alert.runModal()
     }
 
+    private func refreshWarnings() {
+        tamperWarnings = [baselineStore.problem(), DefinitionsStore.load().problem].compactMap { $0 }
+    }
+
     private func refreshQuarantine() async {
+        entryTrust = await quarantineStore.trust()
         quarantined = await quarantineStore.entries()
         removed = await quarantineStore.removedEntries()
         journalProblem = await quarantineStore.journalProblem()
@@ -153,6 +164,7 @@ final class ProtectionModel {
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
             baselineStore.establishIfNeeded(from: result, rulesLoaded: prepared.rulesLoaded)
+            refreshWarnings()
         } catch is MalwareScanner.AlreadyScanning {
             run.fail("Another malware check was still running. Wait a moment, then check again.", run: id)
         } catch {
@@ -198,13 +210,24 @@ final class ProtectionModel {
         selection.subtract(items.filter { handled.contains($0.path) }.map(\.id))
     }
 
-    func restore(_ entry: QuarantineEntry) async {
+    /// Refused, naming the destination, for an unverified record until `confirmed`.
+    func restore(_ entry: QuarantineEntry, confirmed: Bool = false) async {
         moving = true
         defer { moving = false }
-        let outcome = await quarantineStore.restore(entry)
-        outcomes = [outcome]
+        finishRestore(await quarantineStore.restore(entry, confirmed: confirmed), of: entry)
         await refreshQuarantine()
-        restorable.removeAll { $0.id == entry.id }
+    }
+
+    /// Puts it in a folder the user chose, not able to run.
+    func restore(_ entry: QuarantineEntry, into folder: String) async {
+        moving = true
+        defer { moving = false }
+        finishRestore(await quarantineStore.restore(entry, into: folder), of: entry)
+        await refreshQuarantine()
+    }
+
+    private func finishRestore(_ outcome: QuarantineOutcome, of entry: QuarantineEntry) {
+        if outcome.status == .restored { restorable.removeAll { $0.id == entry.id } }
     }
 
     func moveToTrash(_ entry: QuarantineEntry) async {
@@ -230,6 +253,7 @@ final class ProtectionModel {
         let result = await updater.update()
         definitions = result.version
         updateProblems = result.problems
+        refreshWarnings()
 
         guard result.changedAnything else { return }
         let store = DefinitionsStore.load()
