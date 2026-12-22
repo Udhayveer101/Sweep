@@ -26,18 +26,24 @@ public struct CleanupJournal: Sendable {
     /// Open for as long as a cleanup runs. It holds a shared lock, so that recovery can tell a
     /// run that is still going from one that died.
     final class Writer {
-        private let descriptor: Int32
+        let descriptor: Int32
 
         fileprivate init?(_ url: URL, lock: Int32) {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                      withIntermediateDirectories: true)
             // Owner-only, like the history: it lists paths that existed on this Mac.
-            descriptor = open(url.path, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW, 0o600)
+            // Close-on-exec: a program Sweep starts must not be handed the file and its lock.
+            descriptor = open(url.path, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard descriptor >= 0 else { return nil }
             guard flock(descriptor, lock) == 0 else { close(descriptor); return nil }
         }
 
-        deinit { close(descriptor) }
+        deinit {
+            // Closing is not enough: while another thread is starting a program, the child holds
+            // a second reference until it execs, and the lock would live on with it.
+            flock(descriptor, LOCK_UN)
+            close(descriptor)
+        }
 
         /// True only once the line is on disk.
         func append(_ entry: Entry) -> Bool {
