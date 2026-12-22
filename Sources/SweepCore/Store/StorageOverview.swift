@@ -120,7 +120,7 @@ public enum StorageCoverage {
         CoverageEntry(
             macOSCategory: "Applications",
             level: .notCovered,
-            explanation: "Sweep does not uninstall applications, so it reports no figure here. Removing an app is a decision with consequences Sweep is not designed to reason about."),
+            explanation: "Sweep reports no figure here. To remove an app and its files, use Uninstall an App… on the home screen."),
         CoverageEntry(
             macOSCategory: "Bin (Trash)",
             level: .covered,

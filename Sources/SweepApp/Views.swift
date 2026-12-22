@@ -50,6 +50,7 @@ struct HomeView: View {
                         Button("Check for Malware Only") { model.protection.startScan() }
                             .buttonStyle(.link)
                             .disabled(model.isBusy || model.protection.isScanning)
+                        UninstallButton().buttonStyle(.link)
                     }
                     .reveal(1)
 
@@ -244,6 +245,7 @@ struct ProtectionRow: View {
 
     private var checkButton: some View {
         Button("Check for Malware") { model.protection.startScan() }.buttonStyle(.link)
+            .disabled(model.isBusy)
     }
 
     private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -1545,7 +1547,7 @@ struct CoverageSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("What Sweep covers").font(.title2)
-                Text("These are the categories macOS shows in System Settings › Storage. Sweep removes files only from your home folder. A few places outside it are measured and shown, never removed. It does not estimate what it cannot measure, so several rows below carry no number.")
+                Text("These are the categories macOS shows in System Settings › Storage. Cleaning removes files only from your home folder. A few places outside it are measured and shown, never removed. It does not estimate what it cannot measure, so several rows below carry no number.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

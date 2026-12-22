@@ -25,7 +25,15 @@ struct SweepApp: App {
                     .disabled(model.isBusy)
                 Button("Check for Malware") { model.protection.startScan() }
                     .disabled(model.isBusy || model.protection.isScanning)
+                UninstallButton()
             }
+        }
+
+        Window("Uninstall an App", id: "uninstall") {
+            UninstallView()
+                .environment(model)
+                .frame(minWidth: 560, minHeight: 440)
+                .task { await model.load() }
         }
 
         Window("History", id: "history") {
