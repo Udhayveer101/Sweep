@@ -420,6 +420,7 @@ struct ResultsView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 6)
             }
+            if let report = model.report { LeftOutLists(report: report) }
             if let line = model.report?.hiddenLine {
                 Text(line)
                     .font(.callout)
@@ -700,7 +701,7 @@ struct ItemList: View {
                         .padding(.horizontal, 16)
                 }
                 List(selection: $highlighted) {
-                    ForEach(shown) { item in
+                    ProjectRows(items: shown) { item in
                         ItemRow(item: item, isInspected: inspected == item.id) {
                             inspected = inspected == item.id ? nil : item.id
                         }
@@ -1519,6 +1520,7 @@ struct StoragePanel: View {
                     .help(storage.reclaimableByMacOS > 0
                           ? "Free space includes \(Format.bytes(storage.reclaimableByMacOS)) macOS can reclaim by itself, the same way System Settings counts it."
                           : "")
+                SnapshotLine()
             } else {
                 Label(model.storageError ?? "Storage information is unavailable.",
                       systemImage: "exclamationmark.triangle")

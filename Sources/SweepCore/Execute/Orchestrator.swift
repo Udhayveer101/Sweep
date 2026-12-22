@@ -120,6 +120,7 @@ public actor ScanOrchestrator {
             c.items = kept
             c.hiddenCount += withheld.count
             c.hiddenBytes += withheld.reduce(0) { $0 + $1.bytes }
+            c.leftOut += withheld.map { LeftOut(path: $0.path, bytes: $0.bytes, reason: .containsProtected) }
             return c
         }
     }

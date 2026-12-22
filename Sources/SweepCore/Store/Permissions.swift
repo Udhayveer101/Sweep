@@ -88,11 +88,19 @@ public struct Settings: Codable, Sendable, Equatable {
     /// that nothing hidden can be cleaned.
     public func applyingNeverShow(to report: ScanReport) -> (report: ScanReport, hidden: Int) {
         let paths = Set((neverShow ?? []).map(FS.normalize))
+        // A row holding a hidden path, or inside one, goes too: cleaning it would delete what
+        // was hidden.
+        func hides(_ path: String) -> Bool {
+            let row = FS.normalize(path)
+            return paths.contains { row == $0 || FS.isDescendant(row, of: $0) || FS.isDescendant($0, of: row) }
+        }
         var shown = report
         var hidden = 0
         for index in shown.categories.indices {
             let before = shown.categories[index].items.count
-            shown.categories[index].items.removeAll { paths.contains(FS.normalize($0.path)) }
+            shown.categories[index].items.removeAll { hides($0.path) }
+            // Nor is it named among what was left out.
+            shown.categories[index].leftOut.removeAll { hides($0.path) }
             hidden += before - shown.categories[index].items.count
         }
         return (shown, hidden)
