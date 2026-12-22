@@ -65,7 +65,8 @@ public struct CleanupExecutor: Sendable {
     /// Re-checks everything that could have changed between the scan and now.
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
     func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
-        if let refusal = safety.eligibility(of: item.path, runningApps: runningApps) {
+        // Not `eligibility`: it walks the folder too, and the walk below refuses all it would.
+        if let refusal = safety.pathRefusal(of: item.path, runningApps: runningApps) {
             return .blocked(refusal.rawValue,
                             inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
         }
@@ -79,8 +80,9 @@ public struct CleanupExecutor: Sendable {
         // The whole tree, with no cap on depth or files: whatever is not looked at here would
         // be removed unseen. Only time is capped, and running out leaves the item alone.
         let walk = FS.aggregate(item.path, limits: FS.WalkLimits(
-            maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds), watch: Self.keep)
-        if let reason = holdsProtected(item.path, walk) ?? unseen(walk) { return .blocked(reason) }
+            maxDepth: .max, maxEntries: .max, maxSeconds: recheckSeconds), watch: recheckWatch)
+        if let found = walk.protectedInside { return .blocked("It contains something Sweep never removes: \(found)") }
+        if let reason = unseen(walk) { return .blocked(reason) }
         if walk.containsLocked { return .blocked("Something inside it is locked, so it was left alone.") }
 
         let changed = Check.blocked(SafetyEngine.Refusal.changed.rawValue)
