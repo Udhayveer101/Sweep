@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import Security
 @testable import SweepCore
 
 final class FeedStub: URLProtocol {
@@ -251,6 +252,121 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertFalse(UpdateChecker.signedByUs(URL(fileURLWithPath: "/System/Applications/Mail.app")))
     }
 
+    // MARK: - What may be installed
+
+    /// An app-shaped folder with a real executable, so `codesign` can seal it.
+    private func appBundle(_ dir: URL, version: String = "1.4.0",
+                           identifier: String = "com.sweep.app") throws -> URL {
+        let app = dir.appendingPathComponent("\(UUID().uuidString).app")
+        let contents = app.appendingPathComponent("Contents")
+        for folder in ["MacOS", "Resources"] {
+            try FileManager.default.createDirectory(at: contents.appendingPathComponent(folder),
+                                                    withIntermediateDirectories: true)
+        }
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"),
+                                         to: contents.appendingPathComponent("MacOS/Sweep"))
+        try "as signed".write(to: contents.appendingPathComponent("Resources/data"),
+                              atomically: true, encoding: .utf8)
+        try NSDictionary(dictionary: ["CFBundleIdentifier": identifier, "CFBundleExecutable": "Sweep",
+                                      "CFBundleShortVersionString": version])
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        return app
+    }
+
+    @discardableResult
+    private func tool(_ path: String, _ arguments: [String]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    private func adHocSign(_ app: URL) throws {
+        XCTAssertEqual(try tool("/usr/bin/codesign",
+                                ["--force", "--sign", "-", "--identifier", "com.sweep.app", app.path]), 0)
+    }
+
+    private func quarantined(_ app: URL) throws -> Bool {
+        try tool("/usr/bin/xattr", ["-p", "com.apple.quarantine", app.path]) == 0
+    }
+
+    private func scratch() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    /// Stands in for the two checks that need a real Developer ID signature.
+    private func checker(signed: Bool = true, revoked: Bool = false) -> UpdateChecker {
+        var checker = UpdateChecker(current: "1.3.0", session: session(), defaults: defaults())
+        checker.signatureCheck = { _ in signed }
+        checker.revocationCheck = { _ in revoked }
+        return checker
+    }
+
+    /// Anchor, both Developer ID marker fields, team and identifier: a team string alone would
+    /// let the team's development builds in.
+    func testRequirementDemandsADeveloperIDApplicationOfOurTeam() {
+        let requirement = UpdateChecker.releaseRequirement
+        for part in ["identifier \"com.sweep.app\"", "anchor apple generic",
+                     "certificate 1[field.1.2.840.113635.100.6.2.6]",
+                     "certificate leaf[field.1.2.840.113635.100.6.1.13]",
+                     "certificate leaf[subject.OU] = \"P66SB4MX92\""] {
+            XCTAssertTrue(requirement.contains(part), part)
+        }
+        XCTAssertFalse(requirement.contains(" or "))
+        var compiled: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(requirement as CFString, [], &compiled), errSecSuccess)
+    }
+
+    func testAnAdHocBuildIsRefused() throws {
+        let app = try appBundle(try scratch())
+        try adHocSign(app)
+        XCTAssertFalse(UpdateChecker.signedByUs(app))
+    }
+
+    /// Passes as sealed, fails once a sealed file differs.
+    func testAChangedBundleIsRefused() throws {
+        let app = try appBundle(try scratch())
+        try adHocSign(app)
+        let identifierOnly = "identifier \"com.sweep.app\""
+        XCTAssertTrue(UpdateChecker.signedByUs(app, requirement: identifierOnly))
+        try "changed".write(to: app.appendingPathComponent("Contents/Resources/data"),
+                            atomically: true, encoding: .utf8)
+        XCTAssertFalse(UpdateChecker.signedByUs(app, requirement: identifierOnly))
+    }
+
+    func testAcceptedCopyLosesItsQuarantine() throws {
+        let app = try appBundle(try scratch())
+        try tool("/usr/bin/xattr", ["-w", "com.apple.quarantine", "0081;00000000;Sweep;", app.path])
+        XCTAssertTrue(try quarantined(app))
+        try checker().admit(app)
+        XCTAssertFalse(try quarantined(app))
+    }
+
+    func testARefusedCopyIsRemoved() throws {
+        let dir = try scratch()
+        let refusals: [(String, UpdateChecker, URL)] = [
+            ("signature", checker(signed: false), try appBundle(dir)),
+            ("revoked", checker(revoked: true), try appBundle(dir)),
+            ("bundle ID", checker(), try appBundle(dir, identifier: "com.other.app")),
+            ("same version", checker(), try appBundle(dir, version: "1.3.0")),
+            ("older version", checker(), try appBundle(dir, version: "1.2.0")),
+            ("no Info.plist", checker(), try fakeBundle(dir, "bare.app", marker: "x")),
+        ]
+        for (why, checker, app) in refusals {
+            XCTAssertThrowsError(try checker.admit(app), why) {
+                XCTAssertEqual($0 as? UpdateChecker.UpdateError, .untrustedSignature, why)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: app.path), why)
+        }
+    }
+
     func testDiscardStagedRemovesOnlyTheStagedCopy() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -263,7 +379,7 @@ final class UpdateCheckerTests: XCTestCase {
     /// Against a real release image: `SWEEP_DMG=build/release/Sweep-X.dmg`.
     func testStagesARealRelease() throws {
         guard let path = ProcessInfo.processInfo.environment["SWEEP_DMG"] else {
-            throw XCTSkip("set SWEEP_DMG to a notarised release image")
+            throw XCTSkip("set SWEEP_DMG to a signed release image")
         }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

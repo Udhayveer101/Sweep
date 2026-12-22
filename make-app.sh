@@ -57,10 +57,10 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/Mac
 # Signing identity comes from the environment, never from the file, so a public build script
 # carries no account details and an unconfigured checkout still produces a runnable app.
 #
-# SWEEP_SIGN_ID unset  -> ad-hoc: runs locally, keeps a stable bundle identity, but Gatekeeper
-#                         rejects it once downloaded.
-# SWEEP_SIGN_ID set    -> Developer ID, with Hardened Runtime and a secure timestamp, both of
-#                         which notarization refuses builds without.
+# SWEEP_SIGN_ID unset  -> ad-hoc: runs locally, keeps a stable bundle identity, but no update
+#                         check accepts it.
+# SWEEP_SIGN_ID set    -> Developer ID, with Hardened Runtime and a secure timestamp, so the
+#                         signature still verifies after the certificate expires.
 #
 # One entitlement is required: YARA-X runs rule conditions through wasmtime, which JITs.
 # Without com.apple.security.cs.allow-jit the Hardened Runtime kills the app the moment a
