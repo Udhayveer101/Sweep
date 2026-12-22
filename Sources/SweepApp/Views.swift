@@ -414,6 +414,12 @@ struct ResultsView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
+            if let note = NeverShow.note(hidden: model.neverShown) {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
             if let line = model.report?.hiddenLine {
                 Text(line)
                     .font(.callout)
@@ -844,6 +850,12 @@ struct ItemRow: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.path, forType: .string)
             }
+            // The Trash is emptied from here, so nothing in it is hidden.
+            if model.phase == .results && item.category != .trash {
+                Divider()
+                Button("Never Show This") { model.neverShow(item) }
+                    .disabled(model.settingsNeedReview)
+            }
         }
     }
 }
@@ -1251,6 +1263,25 @@ struct SettingsView: View {
                                 .buttonStyle(.link)
                                 .disabled(model.settingsNeedReview)
                                 .accessibilityLabel("Stop trusting \(rule.name), \(TrustControls.scope(of: rule))")
+                            }
+                        }
+                    }
+                }
+                if let hidden = model.settings.neverShow, !hidden.isEmpty {
+                    Section("Never shown") {
+                        Text("Sweep does not list these. Removing one lists it again at the next scan.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(hidden, id: \.self) { path in
+                            HStack {
+                                Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.neverShow?.removeAll { $0 == path }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Show \(path) again")
                             }
                         }
                     }

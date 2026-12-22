@@ -23,6 +23,8 @@ final class AppModel {
     var expandedCategory: SweepCategory?
     var scanningCategories: Set<SweepCategory> = []
     private(set) var scanProgress = ScanProgress()
+    /// Rows of this scan left out because the user chose Never Show This.
+    private(set) var neverShown = 0
     var cleanupProgress: (completed: Int, total: Int, current: String)?
     var problem: Problem?
     var settings: Settings
@@ -201,6 +203,7 @@ final class AppModel {
         selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
+        neverShown = 0
         expandedCategory = nil
         problem = nil
 
@@ -226,10 +229,13 @@ final class AppModel {
                 }
                 // A cancelled scan returns what it had, which must not appear as the results.
                 guard !Task.isCancelled, run == scanRun else { return }
-                self.report = report
-                selection = ItemSelection(report.allItems.filter(\.autoSelected))
+                // Before anything is selected, so nothing hidden can be cleaned.
+                let shown = NeverShow.apply(settings, needsReview: settingsNeedReview, to: report)
+                self.report = shown.report
+                neverShown = shown.hidden
+                selection = ItemSelection(shown.report.allItems.filter(\.autoSelected))
                 // Whatever the user was reading stays open.
-                expandedCategory = expandedCategory ?? report.categories.first { !$0.items.isEmpty }?.category
+                expandedCategory = expandedCategory ?? shown.report.categories.first { !$0.items.isEmpty }?.category
                 phase = .results
             } catch {
                 guard !Task.isCancelled, run == scanRun else { return }
@@ -248,7 +254,7 @@ final class AppModel {
             break
         case .finished(let result):
             scanningCategories.remove(result.category)
-            scanProgress.add(result)
+            scanProgress.add(NeverShow.apply(settings, needsReview: settingsNeedReview, to: result))
         }
     }
 
@@ -287,6 +293,23 @@ final class AppModel {
     func setSelection(for category: SweepCategory, selected: Bool) {
         guard phase == .results else { return }
         for item in items(in: category) { selection.set(item, to: selected) }
+    }
+
+    /// Saves the row's path and takes it out of the results. The row stays if that fails.
+    func neverShow(_ item: Item) {
+        guard phase == .results, !settingsNeedReview, let report else { return }
+        let before = settings.neverShow
+        settings.neverShow = NeverShow.adding(item.path, to: before)
+        guard saveSettings() else {
+            settings.neverShow = before
+            return
+        }
+        let shown = NeverShow.apply(settings, needsReview: false, to: report)
+        let kept = Set(shown.report.allItems.map(\.id))
+        for gone in report.allItems where !kept.contains(gone.id) { selection.set(gone, to: false) }
+        previewURL = nil
+        self.report = shown.report
+        neverShown += shown.hidden
     }
 
     func clearSelection() { selection = ItemSelection() }
