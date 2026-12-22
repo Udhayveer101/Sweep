@@ -4,9 +4,11 @@ import Testing
 
 @Suite("Where quarantine may move things")
 struct QuarantinePlaceTests {
-    private func store(_ f: Fixture, user: uid_t = getuid()) -> QuarantineStore {
+    private func store(_ f: Fixture, user: uid_t = getuid(), protected: [String] = []) -> QuarantineStore {
         QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.dir("home"),
-                        applications: f.dir("Applications"), local: f.dir("local"), user: user)
+                        launchctl: { _ in 0 }, processes: { [] }, integrity: nil,
+                        applications: f.dir("Applications"), local: f.dir("local"), user: user,
+                        protected: { protected })
     }
 
     private func finding(_ path: String) -> Finding {
@@ -67,19 +69,67 @@ struct QuarantinePlaceTests {
         #expect(FS.exists(file))
     }
 
-    @Test("An app in Applications that could be uninstalled moves")
-    func appInApplications() async {
-        let f = Fixture("q-app")
-        let store = store(f)
+    private func app(_ f: Fixture) -> Finding {
         let app = f.dir("Applications/Bad.app")
         f.file("Applications/Bad.app/Contents/MacOS/bad", bytes: 16)
         let plist = try? PropertyListSerialization.data(
             fromPropertyList: ["CFBundleIdentifier": "com.example.bad"], format: .xml, options: 0)
         FileManager.default.createFile(atPath: app + "/Contents/Info.plist", contents: plist)
-        let found = Finding(path: app, displayName: "Bad.app", bytes: 16, threat: .knownMalware,
-                            confidence: .high, signals: [],
-                            contentDigest: SHA256Digest.digest(ofItemAt: app))
+        return Finding(path: app, displayName: "Bad.app", bytes: 16, threat: .knownMalware,
+                       confidence: .high, signals: [],
+                       contentDigest: SHA256Digest.digest(ofItemAt: app))
+    }
+
+    @Test("An app in Applications that could be uninstalled moves")
+    func appInApplications() async {
+        let f = Fixture("q-app")
+        let store = store(f)
+        let found = app(f)
         #expect(await store.quarantine(found).status == .quarantined)
-        #expect(!FS.exists(app))
+        #expect(!FS.exists(found.path))
+    }
+
+    @Test("An app the user protected stays")
+    func protectedApp() async {
+        let f = Fixture("q-protected")
+        let found = app(f)
+        let store = store(f, protected: [found.path])
+        #expect(await store.quarantine(found).status == .refused)
+        #expect(FS.exists(found.path))
+    }
+
+    private func started(_ program: String, _ f: Fixture) throws -> (finding: Finding, plist: String) {
+        let plist = f.dir("home/Library/LaunchAgents") + "/com.example.job.plist"
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "com.example.job", "ProgramArguments": [program]],
+            format: .xml, options: 0).write(to: URL(fileURLWithPath: plist))
+        let agent = try #require(PersistenceEnumerator(home: f.root + "/home")
+            .parseLaunchd(path: plist, mechanism: .launchAgent))
+        var found = finding(program)
+        found = Finding(path: program, displayName: found.displayName, bytes: found.bytes,
+                        threat: .suspicious, confidence: .low, signals: [], sha256: found.sha256,
+                        persistence: agent)
+        return (found, plist)
+    }
+
+    @Test("A shell that a startup item runs is left alone, with no advice to delete it")
+    func host() async throws {
+        let f = Fixture("q-host")
+        let (found, plist) = try started("/bin/sh", f)
+        let outcome = await store(f).quarantine(found)
+        #expect(outcome.status == .quarantined)
+        #expect(outcome.reason?.contains("delete /bin/sh") == false)
+        #expect(!FS.exists(plist))
+    }
+
+    @Test("A program left outside stays listed, and its startup item is moved")
+    func outsideWithStartup() async throws {
+        let f = Fixture("q-outside-start")
+        let program = f.file("tmp/payload", bytes: 32)
+        let (found, plist) = try started(program, f)
+        let outcome = await store(f).quarantine(found)
+        #expect(outcome.status == .refused)
+        #expect(outcome.reason?.hasPrefix("Sweep moved its startup item.") == true)
+        #expect(FS.exists(program) && !FS.exists(plist))
     }
 }
