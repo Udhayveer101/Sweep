@@ -213,3 +213,33 @@ struct RevocationTests {
         #expect(!signature.revocationUnknown && !signature.signatureBroken)
     }
 }
+
+@Suite("Running programs")
+struct RunningProgramTests {
+
+    @Test("The user's own programs are checked wherever they live, each once")
+    func outsideRoots() async throws {
+        let f = Fixture("detect-running")
+        let mine = f.file("elsewhere/mine", bytes: 10)
+        let theirs = f.file("elsewhere/theirs", bytes: 10)
+        let context = ProtectionContext(
+            home: f.root, roots: [f.dir("Downloads")], scanSystemDomains: false,
+            signature: { _ in fakeSignature(.revoked, cdhash: "r") },
+            processes: {
+                // The same file spelled both ways, and another user's program.
+                [.init(pid: 10, path: mine), .init(pid: 11, path: "/private" + mine),
+                 .init(pid: 12, path: theirs, uid: getuid() &+ 1),
+                 .init(pid: 13, path: "/bin/sleep")]
+            })
+        let report = try await MalwareScanner().scan(context: context)
+        #expect(report.findings.map(\.path) == [mine])
+        #expect(report.coverage.artifactsExamined == 1)
+        #expect(report.findings.first?.runningPID != nil)
+    }
+
+    @Test("The real process list names this user as its own owner")
+    func owners() {
+        let own = ProcessInventory.running().first { $0.pid == getpid() }
+        #expect(own?.uid == getuid())
+    }
+}
