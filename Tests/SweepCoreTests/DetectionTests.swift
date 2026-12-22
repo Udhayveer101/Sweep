@@ -344,7 +344,7 @@ struct ContentRuleTests {
     func recheck() async throws {
         let f = Fixture("detect-yara-recheck")
         let file = try marked(f, "tools/a.sh")
-        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 })
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.root)
         let finding = Finding(path: file, displayName: "a.sh", bytes: 8, threat: .knownMalware,
                               confidence: .medium,
                               signals: [Signal(kind: .contentRuleMatch, detail: "", name: "Test_Marker", source: "Good")],

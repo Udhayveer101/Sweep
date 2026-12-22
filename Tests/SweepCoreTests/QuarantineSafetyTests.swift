@@ -10,7 +10,7 @@ private func store(_ f: Fixture) -> QuarantineStore {
         if FS.exists(target) { target += " " + UUID().uuidString }
         try FileManager.default.moveItem(atPath: path, toPath: target)
         return target
-    })
+    }, home: f.root)
 }
 
 private func finding(_ path: String, hash: String? = nil) -> Finding {
@@ -63,7 +63,7 @@ struct QuarantineSafetyTests {
         let f = Fixture("q-trash-fail")
         let victim = f.file("payload.sh", bytes: 64)
         struct No: Error {}
-        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { _ in throw No() })
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { _ in throw No() }, home: f.root)
         _ = await store.quarantine(finding(victim))
 
         #expect(await store.moveToTrash(await store.entries()[0]).status == .failed)

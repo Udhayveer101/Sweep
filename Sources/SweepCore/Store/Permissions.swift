@@ -76,8 +76,27 @@ public struct Settings: Codable, Sendable, Equatable {
     /// feeds are reported as not configured rather than silently skipped, and the scanner
     /// still runs every layer that needs no network at all.
     public var threatFeedAuthKey: String?
+    /// What the user chose to trust. Ignore it while the settings still await confirmation.
+    public var trustRules: [TrustRule]?
+    /// Paths the user never wants listed again.
+    public var neverShow: [String]?
 
     public init() {}
+
+    /// The report without the rows the user never wants listed, and how many that was. It only
+    /// hides: what is safe to clean is decided elsewhere. Apply it before anything is selected, so
+    /// that nothing hidden can be cleaned.
+    public func applyingNeverShow(to report: ScanReport) -> (report: ScanReport, hidden: Int) {
+        let paths = Set((neverShow ?? []).map(FS.normalize))
+        var shown = report
+        var hidden = 0
+        for index in shown.categories.indices {
+            let before = shown.categories[index].items.count
+            shown.categories[index].items.removeAll { paths.contains(FS.normalize($0.path)) }
+            hidden += before - shown.categories[index].items.count
+        }
+        return (shown, hidden)
+    }
 
     /// Decodes leniently: every field falls back to its default when the key is absent.
     ///
@@ -96,6 +115,9 @@ public struct Settings: Codable, Sendable, Equatable {
         threatFeedAuthKey = try container.decodeIfPresent(String.self, forKey: .threatFeedAuthKey)
         protectionEnabled = try container.decodeIfPresent(Bool.self, forKey: .protectionEnabled)
             ?? defaults.protectionEnabled
+        // A malformed rule must not cost the protected list.
+        trustRules = try? container.decodeIfPresent([TrustRule].self, forKey: .trustRules)
+        neverShow = try? container.decodeIfPresent([String].self, forKey: .neverShow)
     }
 
     // MARK: Persistence
@@ -177,6 +199,9 @@ public struct Settings: Codable, Sendable, Equatable {
         let changed = copies.contains { $0.seal == .wrong }
         // Ages decide what gets ticked, so an edited file does not get to choose them.
         if verified == nil, changed { settings.policy = SafetyPolicy() }
+        // What spares code or hides a row is believed only from a copy whose signature verifies: edited, stripped
+        // of its signature or uncheckable, it is dropped, and confirming cannot sign it.
+        if verified == nil { settings.dropExceptions() }
         var seen = Set<String>()
         settings.protectedPaths = readable.flatMap(\.protectedPaths).filter { seen.insert($0).inserted }
 
@@ -216,10 +241,18 @@ public struct Settings: Codable, Sendable, Equatable {
     /// beside the new one rather than deleted, so nothing in it is lost.
     @discardableResult
     public func replaceUnreadable(at url: URL, integrity: Integrity? = .app) -> Bool {
-        if let current = Self.read(url, integrity), current.settings == nil || current.seal == .wrong {
+        if let current = Self.read(url, integrity), current.settings == nil || current.seal == .wrong
+            || (current.seal != .verified && current.settings?.hasExceptions == true) {
             guard FileSafekeeping.moveAside(url) else { return false }
         }
         return write(to: url, integrity: integrity)
+    }
+
+    private var hasExceptions: Bool { trustRules?.isEmpty == false || neverShow?.isEmpty == false }
+
+    private mutating func dropExceptions() {
+        trustRules = nil
+        neverShow = nil
     }
 
     private func write(to url: URL, integrity: Integrity?) -> Bool {
