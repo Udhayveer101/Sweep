@@ -346,3 +346,78 @@ struct ContentRuleTests {
         #expect(await store.recheck(with: DefinitionsStore(), engine: YaraEngine(ruleSets: [withdrawn])).count == 1)
     }
 }
+
+/// The false-positive budget: what an ordinary developer's Mac holds must not raise an alarm.
+/// Real compiler output, real signatures and the real XProtect rules.
+@Suite("Developer builds raise no alarm")
+struct FalsePositiveBudgetTests {
+
+    private func launchAgent(_ f: Fixture, _ label: String, _ arguments: [String],
+                             extra: [String: Any] = [:]) throws {
+        var plist: [String: Any] = ["Label": label, "ProgramArguments": arguments, "RunAtLoad": true]
+        plist.merge(extra) { $1 }
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.dir("Library/LaunchAgents") + "/\(label).plist"))
+    }
+
+    private func script(_ f: Fixture, _ relative: String, _ body: String) throws -> String {
+        f.dir((relative as NSString).deletingLastPathComponent)
+        let path = f.root + "/" + relative
+        try body.write(toFile: path, atomically: true, encoding: .utf8)
+        try run("/bin/chmod", ["755", path])
+        return path
+    }
+
+    @Test("Ad-hoc and unsigned builds, run by hand, at login or right now")
+    func developerMac() async throws {
+        let f = Fixture("detect-budget")
+        let source = f.dir("src") + "/main.c"
+        try "int main(void) { return 0; }".write(toFile: source, atomically: true, encoding: .utf8)
+        let adHoc = f.dir("Projects/app/.build/debug") + "/tool"
+        #expect(try run("/usr/bin/xcrun", ["clang", "-o", adHoc, source]) == 0)
+        func copy(_ relative: String) throws -> String {
+            f.dir((relative as NSString).deletingLastPathComponent)
+            try FileManager.default.copyItem(atPath: adHoc, toPath: f.root + "/" + relative)
+            return f.root + "/" + relative
+        }
+        let unsigned = try copy("Projects/legacy/build/legacy")
+        #expect(try run("/usr/bin/codesign", ["--remove-signature", unsigned]) == 0)
+        let shared = try copy(".local/share/mytool/bin/mytool")
+        let daemon = try copy("homebrew/Cellar/syncd/1.0/bin/syncd")
+        let devApp = try copy("Projects/app/build/Debug/Demo.app/Contents/MacOS/Demo")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "Demo", "CFBundleIdentifier": "dev.demo",
+                               "CFBundlePackageType": "APPL"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: f.root + "/Projects/app/build/Debug/Demo.app/Contents/Info.plist"))
+        #expect(try run("/usr/bin/codesign", ["-f", "-s", "-",
+                                              f.root + "/Projects/app/build/Debug/Demo.app"]) == 0)
+
+        let python = try script(f, "Projects/bot/bot.py", "print('hello')\n")
+        let venv = try copy("Projects/bot/.venv/bin/python3")
+        let server = try script(f, "Projects/web/server.js", "console.log('listening')\n")
+        let backup = try script(f, "bin/backup.sh", "#!/bin/sh\nrsync -a ~/Documents /Volumes/Backup\n")
+
+        try launchAgent(f, "dev.syncd", [daemon])
+        try launchAgent(f, "dev.legacy", [unsigned])
+        try launchAgent(f, "dev.mytool", [shared, "--serve"])
+        try launchAgent(f, "dev.bot", [venv, python])
+        try launchAgent(f, "dev.web", ["/usr/local/bin/node", server])
+        try launchAgent(f, "dev.backup", ["/bin/sh", backup])
+        try launchAgent(f, "dev.inline", ["/bin/sh", "-c", "cd ~/Projects && ./run"])
+
+        let engine = YaraEngine(ruleSets: YaraEngine.availableSets(
+            definitionsDirectory: URL(fileURLWithPath: f.dir("definitions"))))
+        let running = [adHoc, unsigned, shared, devApp, venv].enumerated().map {
+            ProcessInventory.Process(pid: Int32(100 + $0.offset), path: $0.element)
+        }
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root], yara: engine.isLoaded ? engine : nil,
+            scanSystemDomains: false, processes: { running }))
+
+        #expect(report.coverage.artifactsExamined > 8)
+        #expect(report.threats.allSatisfy { $0.confidence == .low && !$0.autoSelected })
+        // Without a startup item nothing about these is worth a word.
+        let bare = [adHoc, devApp, f.root + "/Projects/app/build/Debug/Demo.app"]
+        #expect(!report.threats.contains { bare.contains($0.path) })
+    }
+}
