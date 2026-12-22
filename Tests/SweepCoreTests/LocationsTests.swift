@@ -244,4 +244,18 @@ struct LocationsTests {
         #expect(Set(items.map(\.displayName)) == ["App.dmg", "Screenshot 1.png", "big.bin"])
         #expect(items.allSatisfy { $0.risk == .review && !$0.autoSelected && $0.removesEverywhere })
     }
+
+    @Test("Only a startup item whose program is really gone is listed, for review")
+    func startupItems() async throws {
+        let f = Fixture()
+        let tool = f.file("bin/tool")
+        let agents = "Library/LaunchAgents/"
+        try plist(f, agents + "com.gone.agent.plist", ["Label": "com.gone.agent", "ProgramArguments": [f.root + "/bin/gone"]])
+        try plist(f, agents + "com.here.agent.plist", ["Program": tool])
+        try plist(f, agents + "com.disk.agent.plist", ["Program": "/Volumes/sweep-no-such-disk/tool"])
+        try plist(f, agents + "com.bare.agent.plist", ["ProgramArguments": ["python3"]])
+        let items = await later(LeftoverScanner(), f.context(now: future))
+        #expect(items.map(\.displayName) == ["com.gone.agent (program missing)"])
+        #expect(items.allSatisfy { $0.category == .appLeftovers && $0.risk == .review && !$0.autoSelected })
+    }
 }

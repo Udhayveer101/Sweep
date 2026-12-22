@@ -297,6 +297,8 @@ public struct LeftoverScanner: CleanupScanner {
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
+        // Needs no app list: the plist names its own program.
+        brokenStartupItems(ctx, into: &result)
         // An empty inventory means we could not read the Applications folders. Reporting every
         // support folder as orphaned in that case would be dangerously wrong, so bail out loudly.
         guard !ctx.installed.bundleIDs.isEmpty || !ctx.installed.names.isEmpty else {

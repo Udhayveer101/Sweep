@@ -331,3 +331,36 @@ extension LargeFileScanner {
         }
     }
 }
+
+// MARK: - Broken startup items
+
+extension LeftoverScanner {
+    /// Launch agents in home whose program is gone. Always for review.
+    func brokenStartupItems(_ ctx: ScanContext, into result: inout CategoryResult) {
+        let agents = ctx.path("Library/LaunchAgents")
+        guard FS.exists(agents) else { return }
+        for entry in ctx.rootChildren(agents, into: &result) {
+            let file = (entry as NSString).lastPathComponent
+            guard file.hasSuffix(".plist"), !file.hasPrefix("com.apple."), !file.hasPrefix("com.sweep."),
+                  let data = FileManager.default.contents(atPath: entry),
+                  let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                  let program = info["Program"] as? String ?? (info["ProgramArguments"] as? [String])?.first,
+                  Self.isMissing(program) else { continue }
+            let label = info["Label"] as? String ?? String(file.dropLast(6))
+            if let item = ctx.makeItem(path: entry, category: category, displayName: "\(label) (program missing)",
+                                       attribution: .pathConvention, into: &result) {
+                result.items.append(item.forReview("It starts \(program), which is not there."))
+            }
+        }
+    }
+
+    /// True only when macOS says there is no such file. A bare name is found through `PATH`, and a
+    /// program on a disk that is not connected is not missing.
+    static func isMissing(_ program: String) -> Bool {
+        guard program.hasPrefix("/") else { return false }
+        let parts = FS.lexical(program).split(separator: "/")
+        if parts.count > 1, parts[0].lowercased() == "volumes", !FS.exists("/Volumes/\(parts[1])") { return false }
+        var st = stat()
+        return stat(program, &st) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
+}
