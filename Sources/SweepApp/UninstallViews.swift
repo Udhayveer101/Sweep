@@ -62,6 +62,7 @@ final class UninstallModel {
             }.value
             report = made
             historyNotSaved = !(await finished(made))
+            await list()
             step = .done
         }
     }
@@ -71,6 +72,7 @@ final class UninstallModel {
         undoing = true
         Task {
             undoResult = await Restorer().restore(report)
+            await list()
             undoing = false
             putBack()
         }
@@ -248,7 +250,7 @@ struct UninstallView: View {
     private func done(_ plan: UninstallPlan, _ report: CleanupReport) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(plan.appStayed(report) ? "\(plan.name) was not uninstalled" : "\(plan.name) was uninstalled")
+                Text(plan.resultTitle(report, undo: model.undoResult))
                     .font(.title2.weight(.semibold))
                 if let result = model.undoResult {
                     Text("Put \(result.restored.count) item(s) back.")
@@ -266,7 +268,8 @@ struct UninstallView: View {
             }
             .padding()
             List {
-                outcomes("Moved to the Trash", report.succeeded)
+                outcomes(model.undoResult == nil ? "Moved to the Trash" : "Still in the Trash",
+                         report.stillMoved(after: model.undoResult))
                 outcomes("Not moved", report.problems)
                 leftBehind(plan)
             }

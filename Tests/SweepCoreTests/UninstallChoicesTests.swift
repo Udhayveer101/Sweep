@@ -33,6 +33,27 @@ struct UninstallChoicesTests {
         #expect(plan.confirmTitle([cache.id, data.id]) == "Move 3 Item(s) to Trash")
     }
 
+    @Test("The heading and the Trash list follow Put Back")
+    func result() {
+        let app = Item(category: .appLeftovers, path: "/Tool.app", displayName: "Tool", bytes: 10,
+                       modified: Date(), risk: .safe, rationale: [], autoSelected: true)
+        let plan = UninstallPlan(name: "Tool", bundleID: "com.maker.Tool", app: app, files: [],
+                                 leftBehind: [], refusal: nil, showInFinder: false, ownIDs: [])
+        func report(_ status: ItemOutcome.Status) -> CleanupReport {
+            CleanupReport(started: Date(), finished: Date(), outcomes: [ItemOutcome(
+                path: app.path, displayName: "Tool", category: .appLeftovers, bytes: 10, status: status)],
+                verifiedBytesFreed: 0, cancelled: false)
+        }
+        let back = Restorer.Result(restored: ["/Tool.app"])
+        let stuck = Restorer.Result(failed: [(path: "/Tool.app", reason: "No longer in the Trash.")])
+        #expect(plan.resultTitle(report(.trashed), undo: nil) == "Tool was uninstalled")
+        #expect(plan.resultTitle(report(.failed), undo: nil) == "Tool was not uninstalled")
+        #expect(plan.resultTitle(report(.trashed), undo: back) == "Tool is back")
+        #expect(plan.resultTitle(report(.trashed), undo: stuck) == "Tool was uninstalled")
+        #expect(report(.trashed).stillMoved(after: back).isEmpty)
+        #expect(report(.trashed).stillMoved(after: stuck).map(\.path) == ["/Tool.app"])
+    }
+
     @Test("Blocked while anything else is working, or the protected list is unconfirmed")
     func blocked() {
         #expect(UninstallBlock.reason(busy: false, settingsNeedReview: false, recoveryFinished: true) == nil)

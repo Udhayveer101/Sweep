@@ -52,9 +52,22 @@ extension UninstallPlan {
     public func confirmTitle(_ ticked: Set<UUID>) -> String {
         "Move \(moving(ticked).count) Item(s) to Trash"
     }
+
+    /// The result screen's heading, which Put Back can change.
+    public func resultTitle(_ report: CleanupReport, undo: Restorer.Result?) -> String {
+        if appStayed(report) { return "\(name) was not uninstalled" }
+        if let app, undo?.restored.contains(app.path) == true { return "\(name) is back" }
+        return "\(name) was uninstalled"
+    }
 }
 
 extension CleanupReport {
     /// What left its place, so lists that still show it can drop the rows.
     public var movedPaths: Set<String> { Set(succeeded.map(\.path)) }
+
+    /// What a Put Back has not returned.
+    public func stillMoved(after undo: Restorer.Result?) -> [ItemOutcome] {
+        let back = Set(undo?.restored ?? [])
+        return succeeded.filter { !back.contains($0.path) }
+    }
 }
