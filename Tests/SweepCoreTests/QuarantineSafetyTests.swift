@@ -109,6 +109,25 @@ struct QuarantineSafetyTests {
         #expect(try Data(contentsOf: URL(fileURLWithPath: journal)) == garbage)
     }
 
+    @Test("A journal written by an older version loads and can be put back")
+    func olderJournal() async throws {
+        let f = Fixture("q-old")
+        let victim = f.file("payload.sh", bytes: 16)
+        chmod(victim, 0o755)
+        _ = await store(f).quarantine(finding(victim))
+        let journal = URL(fileURLWithPath: f.root + "/q/journal.json")
+        let known = ["id", "originalPath", "displayName", "bytes", "quarantined", "sha256", "threat",
+                     "confidence", "detectionName", "originalMode", "storedName"]
+        let records = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [[String: Any]])
+        try JSONSerialization.data(withJSONObject: records.map { $0.filter { known.contains($0.key) } })
+            .write(to: journal)
+
+        let store = store(f)
+        #expect(await store.journalProblem() == nil)
+        #expect(await store.restore(await store.entries()[0]).status == .restored)
+        #expect(mode(victim) == 0o755)
+    }
+
     @Test("Something reached through a linked folder is reported, not moved")
     func linkedParent() async {
         let f = Fixture("q-link")
@@ -294,7 +313,8 @@ struct QuarantineStartupTests {
     }
 
     @Test("A launch item pointing at a shell or Chrome leaves that program alone",
-          arguments: ["/bin/sh", "Browser/Google Chrome", "bin/python3.12"])
+          arguments: ["/bin/sh", "Browser/Google Chrome", "Google Chrome.app/Contents/MacOS/Google Chrome",
+                      "bin/python3.12"])
     func hostStays(program relative: String) async throws {
         let f = Fixture("q-host")
         let program: String
@@ -303,8 +323,9 @@ struct QuarantineStartupTests {
         } else if relative.hasPrefix("bin/") {
             program = f.file(relative, bytes: 8)
         } else {
-            // A real Developer ID or Apple signature, standing in for the browser's.
-            program = f.dir("Browser") + "/Google Chrome"
+            // A real Apple signature, standing in for the browser's. Inside the app layout it no
+            // longer validates, which must not make it fair game.
+            program = f.dir((relative as NSString).deletingLastPathComponent) + "/Google Chrome"
             try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: program)
         }
         let item = try agent(f, program: program)
@@ -370,7 +391,22 @@ struct QuarantineStartupTests {
         #expect(FS.exists(program) && !FS.exists(item.configPath))
     }
 
-    @Test("A program inside an unsigned app takes the whole app; inside a signed one, only itself")
+    @Test("A running app is not moved")
+    func runningApp() async {
+        let f = Fixture("q-app-busy")
+        let app = f.dir("X.app")
+        let tool = f.file("X.app/Contents/MacOS/x", bytes: 8)
+        let launch = Launch()
+        launch.running = [.init(pid: 9, path: tool)]
+        let finding = Finding(path: app, displayName: "X.app", bytes: 1, threat: .suspicious,
+                              confidence: .medium, signals: [],
+                              contentDigest: SHA256Digest.digest(ofItemAt: app))
+
+        #expect(await store(f, launch).quarantine(finding).status == .needsRestart)
+        #expect(FS.exists(tool))
+    }
+
+    @Test("A program inside an unsigned app takes the whole app")
     func outerBundle() async throws {
         let f = Fixture("q-bundle")
         let helper = f.file("X.app/Contents/Helpers/helper", bytes: 8)
@@ -378,12 +414,14 @@ struct QuarantineStartupTests {
         try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "x"], format: .xml, options: 0)
             .write(to: URL(fileURLWithPath: plist))
         let item = try agent(f, program: helper)
-        let store = store(f, Launch())
+        let launch = Launch()
+        let store = store(f, launch)
 
         #expect(await store.quarantine(finding(helper, item)).status == .quarantined)
         #expect(!FS.exists(f.root + "/X.app"))
         #expect(await store.restore(await store.entries()[0]).status == .restored)
         #expect(FS.exists(helper) && FS.exists(item.configPath))
+        #expect(launch.calls.last == ["bootstrap", "gui/\(getuid())", item.configPath])
     }
 }
 

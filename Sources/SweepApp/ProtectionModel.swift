@@ -159,7 +159,8 @@ final class ProtectionModel {
     /// Quarantines the selected findings. Never deletes: a detection is a fallible judgement,
     /// so the action must be reversible.
     func quarantineSelected() async {
-        let items = selectedFindings
+        // Startup items first: moving an app before the program inside it would strand its agent.
+        let items = selectedFindings.sorted { $0.persistence != nil && $1.persistence == nil }
         guard !items.isEmpty else { return }
         moving = true
         defer { moving = false }

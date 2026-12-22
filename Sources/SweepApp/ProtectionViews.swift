@@ -345,7 +345,7 @@ struct ProtectionDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and anything that starts it automatically is stopped. You can put any of them back from this window.")
+            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and your own startup items that run it are stopped. You can put any of them back from this window.")
         }
     }
 }
