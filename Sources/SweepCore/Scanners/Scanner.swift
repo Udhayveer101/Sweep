@@ -12,6 +12,7 @@ public struct ScanContext: Sendable {
     public let now: Date
     /// Whose files may be offered.
     public var userID = getuid()
+    public var outside: OutsideRoots
     public let limits: FS.WalkLimits
     /// Reads macOS usage metadata. Injected so tests can construct contexts without Spotlight.
     public let metadata: MetadataReader
@@ -23,7 +24,8 @@ public struct ScanContext: Sendable {
                 catalog: @escaping @Sendable (String) -> InstalledApps = { AppCatalog(home: $0).build() },
                 now: Date = Date(),
                 limits: FS.WalkLimits = .default,
-                metadata: MetadataReader = MetadataReader()) {
+                metadata: MetadataReader = MetadataReader(),
+                outside: OutsideRoots? = nil) {
         let h = FS.normalize(home)
         self.home = h
         self.safety = safety ?? SafetyEngine(home: h)
@@ -33,6 +35,8 @@ public struct ScanContext: Sendable {
         self.now = now
         self.limits = limits
         self.metadata = metadata
+        // A scan of some other home never looks at this Mac's own folders.
+        self.outside = outside ?? (h == FS.normalize(NSHomeDirectory()) ? .system : OutsideRoots())
     }
 
     func path(_ relative: String) -> String { home + "/" + relative }

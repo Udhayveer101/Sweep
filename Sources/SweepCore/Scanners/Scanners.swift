@@ -94,6 +94,7 @@ extension ScanContext {
 /// never both report the same bytes.
 let developerOwnedCacheNames: Set<String> = [
     "CocoaPods", "org.swift.swiftpm", "Homebrew", "com.apple.dt.Xcode", "node-gyp", "Yarn", "pip",
+    "go-build", "ms-playwright",
 ]
 
 /// Plain-named folders that belong to macOS itself. Lowercased.
@@ -137,6 +138,8 @@ public struct CacheScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        containerCaches(ctx, into: &result)
+        electronCaches(ctx, into: &result)
         return result
     }
 }
@@ -233,6 +236,8 @@ public struct DeveloperJunkScanner: CleanupScanner {
                 result.items.append(item)
             }
         }
+        reviewCaches(ctx, into: &result)
+        unavailableSimulators(ctx, into: &result)
         return result
     }
 }
@@ -243,16 +248,19 @@ public struct InstallerScanner: CleanupScanner {
     public let category = SweepCategory.staleInstallers
     public init() {}
 
-    static let extensions: Set<String> = ["dmg", "pkg", "mpkg"]
+    /// `xip` and `iso` can be someone's own copy, so they are never ticked.
+    static let extensions: Set<String> = ["dmg", "pkg", "mpkg", "xip", "iso"]
 
     public func scan(_ ctx: ScanContext) async -> CategoryResult {
         var result = CategoryResult(category: category)
         for folder in ["Downloads", "Desktop"] {
             for entry in ctx.rootChildren(ctx.path(folder), into: &result) {
                 if Task.isCancelled { return result }
-                guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()) else { continue }
+                let ext = (entry as NSString).pathExtension.lowercased()
+                guard Self.extensions.contains(ext) else { continue }
                 if let item = ctx.makeItem(path: entry, category: category, into: &result) {
-                    result.items.append(item)
+                    result.items.append(ext == "xip" || ext == "iso"
+                        ? item.forReview("An archive or disc image like this can be your own copy.") : item)
                 }
             }
         }
@@ -276,6 +284,9 @@ public struct LeftoverScanner: CleanupScanner {
     /// here would report the same bytes in two categories and queue the same path for deletion
     /// twice.
     static let roots = ["Library/Application Support", "Library/Containers", "Library/Saved Application State"]
+        + webRoots
+    /// Cookies and website data an app kept. Only identifier-named entries, never ticked.
+    static let webRoots = ["Library/HTTPStorages", "Library/WebKit"]
 
     /// Vendor prefixes that belong to the OS itself or to frameworks with no user-visible app.
     /// Reporting these as "leftovers" would be a false positive with real consequences.
@@ -302,7 +313,12 @@ public struct LeftoverScanner: CleanupScanner {
                 // Hidden files are not an app's folder. A UUID-named container whose owner macOS
                 // will not let Sweep read is somebody's, often an installed iPhone app's.
                 if folderName.hasPrefix(".") || (declared == nil && UUID(uuidString: folderName) != nil) { continue }
-                let identity = declared ?? folderName
+                var identity = declared ?? folderName
+                let isWeb = Self.webRoots.contains(root)
+                if isWeb {
+                    if identity.hasSuffix(".binarycookies") { identity = String(identity.dropLast(14)) }
+                    guard InstalledApps.looksLikeBundleID(identity) else { continue }
+                }
                 guard !isApples(identity), !isApples(folderName),
                       !Self.systemPrefixes.contains(where: { identity.hasPrefix($0) || folderName.hasPrefix($0) })
                 else { continue }
@@ -314,7 +330,8 @@ public struct LeftoverScanner: CleanupScanner {
                                            attribution: match.attribution,
                                            owningBundleID: match.bundleID, doubt: match.doubt,
                                            into: &result) {
-                    result.items.append(item)
+                    result.items.append(isWeb
+                        ? item.forReview("Sign-ins and website data the app kept.") : item)
                 }
             }
         }
