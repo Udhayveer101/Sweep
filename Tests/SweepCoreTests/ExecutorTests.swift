@@ -23,7 +23,9 @@ struct ExecutorTests {
         let target = f.root + "/Library/Caches/gone"
         let report = f.executor().run(items: [item(target)])
         #expect(report.succeeded.count == 1)
-        #expect(report.verifiedBytesFreed > 0)
+        // Moved, not freed: the space is still taken until the Trash is emptied.
+        #expect(report.movedToTrashBytes > 0)
+        #expect(report.freedBytes == 0)
         #expect(!FS.exists(target))
     }
 
@@ -149,43 +151,31 @@ struct ExecutorTests {
     }
 
     @Test("Trash-first keeps the item recoverable, and Restorer puts it back")
-    func trashRoundTrip() throws {
-        // Uses the real home so that a real Trash move happens, in a uniquely named scratch
-        // folder that is cleaned up whichever way the test ends.
-        let scratch = NSHomeDirectory() + "/.sweep-selftest-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
-        let target = scratch + "/disposable"
-        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: target + "/x.bin", contents: Data(count: 4096))
-        defer { try? FileManager.default.removeItem(atPath: scratch) }
+    func trashRoundTrip() async {
+        let f = Fixture()
+        f.file("Library/Caches/disposable/x.bin", bytes: 4096)
+        let target = f.root + "/Library/Caches/disposable"
+        let report = f.executor().run(items: [item(target)])
 
-        let engine = SafetyEngine(home: NSHomeDirectory())
-        let report = CleanupExecutor(safety: engine).run(items: [item(target)])
-
-        guard let outcome = report.succeeded.first else {
-            Issue.record("expected the item to be trashed: \(report.problems.map { $0.reason ?? "" })")
-            return
-        }
-        #expect(outcome.status == .trashed)
-        #expect(outcome.trashPath != nil)
-        #expect(FS.exists(outcome.trashPath!), "the item should be sitting in the Trash")
+        #expect(report.succeeded.first?.status == .trashed)
+        #expect(report.succeeded.first?.trashPath.map(FS.exists) == true, "the item should be in the Trash")
         #expect(!FS.exists(target))
 
-        let restored = Restorer().restore(report)
+        let restored = await Restorer().restore(report)
         #expect(restored.restored == [target])
         #expect(FS.exists(target + "/x.bin"), "restore must bring the contents back too")
         #expect(restored.failed.isEmpty)
     }
 
     @Test("Restore declines when something already occupies the original location")
-    func restoreCollision() {
+    func restoreCollision() async {
         let report = CleanupReport(
             started: Date(), finished: Date(),
             outcomes: [ItemOutcome(path: NSHomeDirectory(), displayName: "home",
                                    category: .userCaches, bytes: 1, status: .trashed,
                                    reason: nil, trashPath: NSHomeDirectory())],
             verifiedBytesFreed: 1, cancelled: false)
-        let result = Restorer().restore(report)
+        let result = await Restorer().restore(report)
         #expect(result.restored.isEmpty)
         #expect(result.failed.count == 1)
     }
@@ -313,7 +303,7 @@ struct HistoryTests {
         let report = CleanupReport(
             started: Date(), finished: Date(),
             outcomes: [ItemOutcome(path: "/a/b/Slack cache", displayName: "Slack cache",
-                                   category: .userCaches, bytes: 500, status: .trashed)],
+                                   category: .userCaches, bytes: 500, status: .deleted)],
             verifiedBytesFreed: 500, cancelled: false)
         #expect(await store.record(report))
         #expect(await store.all().count == 1)
