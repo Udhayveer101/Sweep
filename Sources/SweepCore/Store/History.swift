@@ -3,27 +3,37 @@ import Foundation
 /// Local-only, append-only record of every cleanup run.
 ///
 /// A history log is itself sensitive. It describes what was on the user's Mac, so it never
-/// leaves the machine, and the app has no networking code of any kind.
+/// leaves the machine: Sweep only downloads (threat definitions and its own updates), and sends
+/// nothing about the user's files.
 /// (Vault: Improvement Opportunities #7, plus its stated privacy caveat.)
 public actor HistoryStore {
     public let fileURL: URL
     private var cache: [CleanupReport]?
+    /// The file holds something this version could not read, so it is set aside before the next
+    /// write instead of being overwritten.
+    private var fileIsDamaged = false
+
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Sweep", isDirectory: true)
+    }
 
     public init(directory: URL? = nil) {
-        let base = directory ?? FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Sweep", isDirectory: true)
-        self.fileURL = base.appendingPathComponent("history.json")
+        self.fileURL = (directory ?? Self.defaultDirectory).appendingPathComponent("history.json")
     }
 
     public func all() -> [CleanupReport] {
         if let cache { return cache }
-        let loaded: [CleanupReport]
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder.sweep.decode([CleanupReport].self, from: data) {
-            loaded = decoded
-        } else {
-            loaded = []
+        var loaded: [CleanupReport] = []
+        if FS.exists(fileURL.path) {
+            // Entry by entry, so one run this version cannot read does not hide the others.
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder.sweep.decode([Lossy<CleanupReport>].self, from: data) {
+                loaded = decoded.compactMap(\.value)
+                fileIsDamaged = loaded.count != decoded.count
+            } else {
+                fileIsDamaged = true
+            }
         }
         cache = loaded
         return loaded
@@ -31,7 +41,7 @@ public actor HistoryStore {
 
     @discardableResult
     public func record(_ report: CleanupReport) -> Bool {
-        var reports = all()
+        var reports = all().filter { $0.id != report.id }
         reports.insert(report, at: 0)
         // Bounded so the log cannot grow without limit on a long-lived install.
         if reports.count > 200 { reports.removeLast(reports.count - 200) }
@@ -39,6 +49,10 @@ public actor HistoryStore {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
+            if fileIsDamaged {
+                guard FileSafekeeping.moveAside(fileURL) else { return false }
+                fileIsDamaged = false
+            }
             let data = try JSONEncoder.sweep.encode(reports)
             try data.write(to: fileURL, options: [.atomic])
             // Owner-only: the log lists paths that existed on this Mac.
@@ -56,18 +70,26 @@ public actor HistoryStore {
         return all().flatMap(\.outcomes).filter {
             $0.displayName.lowercased().contains(q)
                 || $0.path.lowercased().contains(q)
-                || $0.category.title.lowercased().contains(q)
+                || $0.categoryTitle.lowercased().contains(q)
         }
     }
 
     public func totalBytesFreed() -> Int64 {
-        all().reduce(0) { $0 + $1.verifiedBytesFreed }
+        all().reduce(0) { $0 + $1.freedBytes }
     }
 
     public func clear() {
         cache = []
         try? FileManager.default.removeItem(at: fileURL)
+        // Or the cleared paths would come back at the next launch.
+        try? FileManager.default.removeItem(at: CleanupJournal(directory: fileURL.deletingLastPathComponent()).fileURL)
     }
+}
+
+/// Decodes to nil instead of failing the array it sits in.
+struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 extension JSONEncoder {

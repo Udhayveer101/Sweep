@@ -34,6 +34,11 @@ final class Fixture {
         return p
     }
 
+    /// Marks a file the way a browser marks a download.
+    func markDownloaded(_ path: String) {
+        _ = setxattr(path, "com.apple.quarantine", "0081;0;Safari;", 14, 0, 0)
+    }
+
     /// Ages an entire subtree. Directory modification dates count as activity signals, so a
     /// realistically "old" tree needs its intermediate directories aged too.
     func ageTree(_ relative: String, age: TimeInterval) {
@@ -58,14 +63,32 @@ final class Fixture {
         return p
     }
 
+    /// A Mac whose Spotlight has indexed the item. The temporary folder is never indexed.
+    static let indexed = MetadataReader(spotlight: { _ in ["kMDItemContentType": "public.data"] })
+
     var engine: SafetyEngine { SafetyEngine(home: root) }
+
+    /// An executor whose Trash is a folder in this fixture, so nothing reaches the real one.
+    func executor(_ safety: SafetyEngine? = nil) -> CleanupExecutor {
+        let trash = dir(".Trash")
+        return CleanupExecutor(safety: safety ?? engine, disposal: .init(
+            trash: { path in
+                let target = trash + "/" + UUID().uuidString + "-" + (path as NSString).lastPathComponent
+                try FileManager.default.moveItem(atPath: path, toPath: target)
+                return target
+            },
+            remove: { try FileManager.default.removeItem(atPath: $0) }), journal: journal)
+    }
+
+    var journal: CleanupJournal { CleanupJournal(directory: URL(fileURLWithPath: root + "/.sweep")) }
 
     func context(now: Date = Date(),
                  installed: InstalledApps = InstalledApps(bundleIDs: ["com.example.keep"], names: ["keep"]),
                  running: RunningApps = .none,
-                 policy: SafetyPolicy = SafetyPolicy()) -> ScanContext {
+                 policy: SafetyPolicy = SafetyPolicy(),
+                 metadata: MetadataReader = Fixture.indexed) -> ScanContext {
         ScanContext(home: root, safety: SafetyEngine(home: root, policy: policy),
-                    runningApps: running, installed: installed, now: now)
+                    runningApps: running, installed: installed, now: now, metadata: metadata)
     }
 }
 

@@ -42,7 +42,7 @@ public enum SweepCategory: String, Codable, Sendable, CaseIterable, Hashable {
         case .staleInstallers:
             "Installer files kept after the software was installed. The installed app is unaffected."
         case .appLeftovers:
-            "Support files whose owning app is no longer installed. Reinstalling the app recreates them."
+            "Support files whose owning app Sweep could not find. Some hold your own data, which reinstalling does not bring back."
         case .largeOldFiles:
             "Your own files. Nothing here is selected for you. Review each one."
         case .screenRecordings:
@@ -81,6 +81,8 @@ public struct Rationale: Codable, Sendable, Hashable {
         self.rule = rule
         self.detail = detail
     }
+
+    public static let syncedRule = "Synced with iCloud"
 }
 
 // MARK: - Items
@@ -109,6 +111,25 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
     public let owningBundleID: String?
     /// How confidently the item was attributed to an app. Nil when attribution does not apply.
     public let attribution: Attribution?
+    /// What the scan's size walk saw, so the cleanup can tell whether the tree is still the same.
+    public let measured: Measurement?
+    /// Shown with its size and how to deal with it. Sweep never removes it.
+    public let displayOnly: Bool?
+
+    public struct Measurement: Codable, Sendable, Hashable {
+        public let fileCount: Int
+        public let bytes: Int64
+        public let newest: Date
+        public let identity: FS.FileIdentity?
+        public let incomplete: FS.Incomplete?
+        public init(_ walk: FS.Aggregate) {
+            fileCount = walk.fileCount
+            bytes = walk.bytes
+            newest = walk.newestModification
+            identity = walk.identity
+            incomplete = walk.incomplete
+        }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -124,7 +145,9 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         rationale: [Rationale],
         autoSelected: Bool = false,
         owningBundleID: String? = nil,
-        attribution: Attribution? = nil
+        attribution: Attribution? = nil,
+        measured: Measurement? = nil,
+        displayOnly: Bool? = nil
     ) {
         self.id = id
         self.category = category
@@ -140,13 +163,23 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
         self.autoSelected = autoSelected
         self.owningBundleID = owningBundleID
         self.attribution = attribution
+        self.measured = measured
+        self.displayOnly = displayOnly
     }
+
+    /// The scan found this in iCloud, so removing it removes it on every device.
+    public var removesEverywhere: Bool { rationale.contains { $0.rule == Rationale.syncedRule } }
+
+    /// Whether the user may tick this at all. The executor refuses the same, so ticking one could
+    /// only ever produce a total that is never cleaned.
+    public var isSelectable: Bool { risk != .protected && risk != .unknown && displayOnly != true }
 
     public func with(risk: Risk, rationale: [Rationale], autoSelected: Bool) -> Item {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes,
              modified: modified, fileCount: fileCount, risk: risk, confidence: confidence,
              evidence: evidence, rationale: rationale,
-             autoSelected: autoSelected, owningBundleID: owningBundleID, attribution: attribution)
+             autoSelected: autoSelected, owningBundleID: owningBundleID, attribution: attribution,
+             measured: measured, displayOnly: displayOnly)
     }
 }
 
@@ -181,6 +214,11 @@ public struct CategoryResult: Sendable, Identifiable {
     /// unreadable root, "no items" means "Sweep could not look", which must never be shown to
     /// the user as "nothing found".
     public var unreadableRoots: [String]
+    /// Found but deliberately not offered: Apple's own caches, and files that are not the user's.
+    public var hiddenCount = 0
+    public var hiddenBytes: Int64 = 0
+    /// Each thing that was left out, in use or protected, for the counts that open into a list.
+    public var leftOut: [LeftOut] = []
 
     public init(category: SweepCategory, items: [Item] = [], skipped: [SkipRecord] = [],
                 failure: ScanFailure? = nil, unreadableRoots: [String] = []) {
@@ -196,8 +234,31 @@ public struct CategoryResult: Sendable, Identifiable {
     public var isTrulyEmpty: Bool { items.isEmpty && unreadableRoots.isEmpty && failure == nil }
     public var wasBlocked: Bool { !unreadableRoots.isEmpty }
 
-    public var totalBytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
+    /// What could be cleaned, so rows that are only shown do not count.
+    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.isSelectable ? $1.bytes : 0) } }
     public var selectedBytes: Int64 { items.filter(\.autoSelected).reduce(0) { $0 + $1.bytes } }
+
+    /// "N in use: quit the app and scan again."
+    public var inUse: [LeftOut] { leftOut.filter { $0.reason == .inUse } }
+    /// "N protected". `hiddenCount` also counts the ones too small or empty to list.
+    public var protectedItems: [LeftOut] { leftOut.filter(\.isProtected) }
+}
+
+/// Something a scan found and will not offer. Never selectable, and in no total.
+public struct LeftOut: Sendable, Hashable, Identifiable {
+    public var id: String { path }
+    public let path: String
+    public let bytes: Int64
+    public let reason: SafetyEngine.Refusal
+    /// The app to quit, when the reason is `.inUse` and Sweep knows it.
+    public let app: String?
+    public var isProtected: Bool { reason != .inUse && reason != .cloudNotReady }
+    public init(path: String, bytes: Int64, reason: SafetyEngine.Refusal, app: String? = nil) {
+        self.path = path
+        self.bytes = bytes
+        self.reason = reason
+        self.app = app
+    }
 }
 
 public struct SkipRecord: Sendable, Codable, Hashable, Error {
@@ -210,6 +271,8 @@ public struct SkipRecord: Sendable, Codable, Hashable, Error {
         case symlink
         case depthLimit
         case budgetExceeded
+        /// Stored in iCloud or another provider only. Reading it would download it.
+        case cloudOnly
     }
     public let path: String
     public let reason: Reason
@@ -241,7 +304,16 @@ public struct ScanReport: Sendable {
         self.limitedByPermissions = limitedByPermissions
     }
 
+    public var hiddenCount: Int { categories.reduce(0) { $0 + $1.hiddenCount } }
+    public var hiddenBytes: Int64 { categories.reduce(0) { $0 + $1.hiddenBytes } }
     public var allItems: [Item] { categories.flatMap(\.items) }
+    /// Once per path, since several scanners read the same folders.
+    public var leftOut: [LeftOut] {
+        var seen = Set<String>()
+        return categories.flatMap(\.leftOut).filter { seen.insert($0.path).inserted }
+    }
+    public var inUse: [LeftOut] { leftOut.filter { $0.reason == .inUse } }
+    public var protectedItems: [LeftOut] { leftOut.filter(\.isProtected) }
     public var totalBytes: Int64 { categories.reduce(0) { $0 + $1.totalBytes } }
     public var recommendedBytes: Int64 { categories.reduce(0) { $0 + $1.selectedBytes } }
     public var partial: Bool { cancelled || categories.contains { $0.failure != nil } }
@@ -256,11 +328,21 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         /// Refused at delete time because re-validation failed. Always carries a reason.
         case skipped
         case failed
+        /// Written by a newer version of Sweep. Never counted as a success or as recoverable.
+        case unrecognised
+
+        /// A newer version's status must not make this version drop the whole history file,
+        /// which matters because an update can be rolled back.
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Status(rawValue: raw) ?? .unrecognised
+        }
     }
     public var id: String { path }
     public let path: String
     public let displayName: String
-    public let category: SweepCategory
+    /// Nil only when the record came from a version of Sweep with a category this one lacks.
+    public let category: SweepCategory?
     public let bytes: Int64
     public let status: Status
     /// Human-readable reason. Required for `.skipped` and `.failed`.
@@ -268,9 +350,30 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
     public let reason: String?
     /// Where the item now lives in the Trash, when recoverable.
     public let trashPath: String?
+    /// Set when the item was left alone because something is using it: a bundle identifier or
+    /// process name, for "Quit X to clean this".
+    public let inUseBy: String?
+    /// The file number of what was moved, so Put Back cannot return something else by mistake.
+    public let identity: FS.FileIdentity?
 
-    public init(path: String, displayName: String, category: SweepCategory, bytes: Int64,
-                status: Status, reason: String? = nil, trashPath: String? = nil) {
+    public var categoryTitle: String { category?.title ?? "Other" }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        category = try c.decodeIfPresent(String.self, forKey: .category).flatMap(SweepCategory.init(rawValue:))
+        bytes = try c.decode(Int64.self, forKey: .bytes)
+        status = try c.decode(Status.self, forKey: .status)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        trashPath = try c.decodeIfPresent(String.self, forKey: .trashPath)
+        inUseBy = try c.decodeIfPresent(String.self, forKey: .inUseBy)
+        identity = try c.decodeIfPresent(FS.FileIdentity.self, forKey: .identity)
+    }
+
+    public init(path: String, displayName: String, category: SweepCategory?, bytes: Int64,
+                status: Status, reason: String? = nil, trashPath: String? = nil, inUseBy: String? = nil,
+                identity: FS.FileIdentity? = nil) {
         self.path = path
         self.displayName = displayName
         self.category = category
@@ -278,6 +381,8 @@ public struct ItemOutcome: Sendable, Codable, Hashable, Identifiable {
         self.status = status
         self.reason = reason
         self.trashPath = trashPath
+        self.inUseBy = inUseBy
+        self.identity = identity
     }
 }
 
@@ -286,18 +391,36 @@ public struct CleanupReport: Sendable, Codable, Hashable, Identifiable {
     public let started: Date
     public let finished: Date
     public var outcomes: [ItemOutcome]
-    /// Bytes confirmed gone by the verification pass: not the bytes we hoped to free.
+    /// Bytes confirmed gone for good by the verification pass: not the bytes we hoped to free.
+    /// Records written before 1.3 also counted what was only moved; read `freedBytes` instead.
     public var verifiedBytesFreed: Int64
     public let cancelled: Bool
+    /// Bytes now in the Trash, which emptying it would free. Nil in records from before 1.3.
+    public var bytesMovedToTrash: Int64?
+    /// Clones or snapshots may hold some of these blocks, so say "up to".
+    public var sizeIsUpperBound: Bool?
 
     public init(id: UUID = UUID(), started: Date, finished: Date, outcomes: [ItemOutcome],
-                verifiedBytesFreed: Int64, cancelled: Bool) {
+                verifiedBytesFreed: Int64, cancelled: Bool,
+                bytesMovedToTrash: Int64? = nil, sizeIsUpperBound: Bool? = nil) {
         self.id = id
         self.started = started
         self.finished = finished
         self.outcomes = outcomes
         self.verifiedBytesFreed = verifiedBytesFreed
         self.cancelled = cancelled
+        self.bytesMovedToTrash = bytesMovedToTrash
+        self.sizeIsUpperBound = sizeIsUpperBound
+    }
+
+    /// Space actually given back.
+    public var freedBytes: Int64 {
+        bytesMovedToTrash == nil ? bytes(.deleted) : verifiedBytesFreed
+    }
+    /// Space that is still taken until the Trash is emptied.
+    public var movedToTrashBytes: Int64 { bytesMovedToTrash ?? bytes(.trashed) }
+    private func bytes(_ status: ItemOutcome.Status) -> Int64 {
+        outcomes.reduce(0) { $0 + ($1.status == status ? $1.bytes : 0) }
     }
 
     public var succeeded: [ItemOutcome] { outcomes.filter { $0.status == .trashed || $0.status == .deleted } }

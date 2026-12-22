@@ -87,8 +87,8 @@ struct ScannerTests {
 
         let gone = result.items.first { $0.displayName == "com.example.gone" }
         let wibble = result.items.first { $0.displayName == "Wibble" }
-        #expect(gone?.attribution == .exactBundleID)
-        #expect(gone?.risk == .safe)
+        #expect(gone?.attribution == .pathConvention)
+        #expect(gone?.risk == .review)            // no declared owner, and no way to check elsewhere
         #expect(wibble?.attribution == .nameHeuristic)
         #expect(wibble?.risk == .review, "a name-only match must never be pre-selected")
     }
@@ -133,8 +133,8 @@ struct ScannerTests {
     @Test("Installer scanner only claims disk images and packages")
     func installers() async {
         let f = Fixture()
-        f.file("Downloads/App.dmg", bytes: 50_000_000, age: 90 * days)
-        f.file("Downloads/Tool.pkg", bytes: 50_000_000, age: 90 * days)
+        f.markDownloaded(f.file("Downloads/App.dmg", bytes: 50_000_000, age: 90 * days))
+        f.markDownloaded(f.file("Downloads/Tool.pkg", bytes: 50_000_000, age: 90 * days))
         f.file("Downloads/report.pdf", bytes: 50_000_000, age: 90 * days)
         var result = await InstallerScanner().scan(f.context())
         result = RecommendationEngine().apply(to: [result])[0]

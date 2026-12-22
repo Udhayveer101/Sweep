@@ -1,5 +1,35 @@
+import AppKit
 import SwiftUI
 import SweepCore
+
+// MARK: - Verdict
+
+extension ProtectionModel {
+    func verdict(for report: MalwareReport) -> ProtectionVerdict {
+        ProtectionVerdict.judge(report: report, flagged: threatPaths.count, system: system,
+                                xprotect: xprotect, selfProblem: selfProblem != nil,
+                                rulesFailed: !ruleSetProblems.isEmpty)
+            .noting(review: report)
+    }
+}
+
+extension ProtectionVerdict.Level {
+    var symbol: String {
+        switch self {
+        case .warning: "exclamationmark.shield.fill"
+        case .partial: "shield.lefthalf.filled"
+        case .clean: "checkmark.shield"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .warning: .orange
+        case .partial: .secondary
+        case .clean: .green
+        }
+    }
+}
 
 // MARK: - Threat banner
 
@@ -74,14 +104,15 @@ struct ProtectionStatusRow: View {
     var body: some View {
         let protection = model.protection
         if let report = protection.report {
+            let verdict = protection.verdict(for: report)
             HStack(spacing: 8) {
-                Image(systemName: icon(report))
-                    .foregroundStyle(tint(report))
+                Image(systemName: verdict.level.symbol)
+                    .foregroundStyle(verdict.level.tint)
                     .accessibilityHidden(true)
-                Text(headline(report))
+                Text(verdict.headline)
                     .font(.callout)
-                Text(detail(report, protection))
-                    .font(.caption)
+                Text(detail(report, protection, verdict))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -97,26 +128,19 @@ struct ProtectionStatusRow: View {
         }
     }
 
-    private func icon(_ report: MalwareReport) -> String {
-        if !report.threats.isEmpty { return "exclamationmark.shield.fill" }
-        return report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled"
-    }
-
-    private func tint(_ report: MalwareReport) -> Color {
-        if !report.threats.isEmpty { return .orange }
-        return report.isTrulyClean ? .green : .secondary
-    }
-
-    private func headline(_ report: MalwareReport) -> String {
-        report.threats.isEmpty
-            ? "No known threats found"
-            : "\(report.threats.count) item(s) worth reviewing"
-    }
-
-    private func detail(_ report: MalwareReport, _ protection: ProtectionModel) -> String {
-        var parts = ["\(report.coverage.artifactsExamined) program(s) checked"]
+    private func detail(_ report: MalwareReport, _ protection: ProtectionModel,
+                        _ verdict: ProtectionVerdict) -> String {
+        // Weaknesses first: the line is cut off at the end when it is too long.
+        var parts = verdict.weaknesses.filter { $0 != verdict.headline }
+        if !verdict.unchecked.isEmpty {
+            parts.append("could not check: " + verdict.unchecked.joined(separator: ", "))
+        }
+        parts.append("\(report.coverage.artifactsExamined) program(s) checked")
         if !report.coverage.unreadable.isEmpty {
-            parts.append("\(report.coverage.unreadable.count) location(s) unreadable")
+            parts.append("\(report.coverage.unreadable.count) location(s) not checked")
+        }
+        if let offline = report.coverage.revocationUnchecked {
+            parts.append("\(offline) certificate(s) not checked for revocation")
         }
         if let definitions = protection.definitions {
             parts.append(definitions.isStale() ? "definitions out of date" : "definitions current")
@@ -141,30 +165,50 @@ struct ProtectionSummary: View {
         let protection = model.protection
         if let report = protection.report, !protection.hasThreats {
             VStack(alignment: .leading, spacing: 6) {
+                if let selfProblem = protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let verdict = protection.verdict(for: report)
                 HStack(spacing: 6) {
-                    Image(systemName: report.isTrulyClean ? "checkmark.shield" : "shield.lefthalf.filled")
-                        .foregroundStyle(report.isTrulyClean ? .green : .secondary)
+                    Image(systemName: verdict.level.symbol)
+                        .foregroundStyle(verdict.level.tint)
                         .accessibilityHidden(true)
-                    Text("No known threats found")
+                    Text(verdict.headline)
                         .font(.headline)
                 }
+                ForEach(verdict.weaknesses.filter { $0 != verdict.headline }, id: \.self) { weakness in
+                    Text(weakness).font(.callout).foregroundStyle(.orange)
+                }
+                if ProtectionVerdict.advisesAfterAHit(flagged: protection.threatPaths.count) {
+                    Text(ProtectionVerdict.afterAHit)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !verdict.unchecked.isEmpty {
+                    Text("Could not check: \(verdict.unchecked.joined(separator: ", ")).")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(coverage(report))
-                    .font(.footnote)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let definitions = protection.definitions {
                     Text(definitionsLine(definitions))
-                        .font(.footnote)
+                        .font(.callout)
                         .foregroundStyle(definitions.isStale() ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
                 } else {
                     Text("No threat definitions have been downloaded yet, so only macOS's own signals were used.")
-                        .font(.footnote)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
-                if let xprotect = protection.xprotect {
-                    Text("macOS protection: \(xprotect.summary)")
-                        .font(.footnote)
-                        .foregroundStyle(.tertiary)
+                ForEach(ProtectionVerdict.systemLines(protection.system, xprotect: protection.xprotect),
+                        id: \.self) { line in
+                    Text(line).font(.callout).foregroundStyle(.tertiary)
                 }
             }
             .padding(14)
@@ -182,7 +226,10 @@ struct ProtectionSummary: View {
         var text = parts.joined(separator: "; ") + "."
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
-            text += " \(report.coverage.unreadable.count) location(s) could not be read, so those were not checked."
+            text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
+        }
+        if let offline = report.coverage.revocationUnchecked {
+            text += " Apple could not be asked whether \(offline) developer certificate(s) have been withdrawn, usually because this Mac is offline."
         }
         if report.cancelled { text += " The scan was stopped early, so this is a partial result." }
         return text
@@ -227,17 +274,17 @@ struct BrowserExtensionsSection: View {
                             HStack(spacing: 6) {
                                 Text(entry.name).font(.callout)
                                 Text(entry.browser)
-                                    .font(.caption2)
+                                    .font(.callout)
                                     .foregroundStyle(.secondary)
                                 if !entry.hasUpdateURL {
                                     Text("no update source")
-                                        .font(.caption2)
+                                        .font(.callout)
                                         .foregroundStyle(.orange)
                                 }
                             }
                             if let detail = permissionSummary(entry) {
                                 Text(detail)
-                                    .font(.caption)
+                                    .font(.callout)
                                     .foregroundStyle(.tertiary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -245,7 +292,7 @@ struct BrowserExtensionsSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Text("Sweep does not judge browser extensions. This is a list of what is installed, so you can recognise anything you did not install yourself.")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -288,25 +335,19 @@ struct ProtectionDetailView: View {
             Divider()
 
             List {
-                if !model.protection.threats.isEmpty {
-                    Section("Found") {
-                        ForEach(model.protection.threats) { finding in
-                            FindingRow(finding: finding, expanded: $expanded)
+                if !model.protection.tamperWarnings.isEmpty {
+                    Section("Sweep's own files") {
+                        ForEach(model.protection.tamperWarnings, id: \.self) { warning in
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
                         }
                     }
                 }
-                let unchecked = model.protection.findings.filter { $0.threat == .unknown }
-                if !unchecked.isEmpty {
-                    Section("Not checked") {
-                        ForEach(unchecked) { finding in
-                            FindingRow(finding: finding, expanded: $expanded)
-                        }
-                    }
-                }
-                if !model.protection.quarantined.isEmpty {
-                    Section("Quarantined") {
-                        ForEach(model.protection.quarantined) { entry in
-                            QuarantineRow(entry: entry)
+                if !model.protection.updateProblems.isEmpty {
+                    Section("The last definitions update did not finish") {
+                        ForEach(model.protection.updateProblems, id: \.feed) { problem in
+                            Label("\(problem.feed): \(problem.reason)", systemImage: "arrow.clockwise.circle")
+                                .foregroundStyle(.orange)
                         }
                     }
                 }
@@ -317,6 +358,85 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                if !model.protection.waitingRules.isEmpty || model.protection.approvalNote != nil {
+                    RuleApprovalSection()
+                }
+                if let report = model.protection.report {
+                    let verdict = model.protection.verdict(for: report)
+                    if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
+                        Section("Before you trust this result") {
+                            ForEach(verdict.weaknesses, id: \.self) { weakness in
+                                Label(weakness, systemImage: "exclamationmark.shield")
+                                    .foregroundStyle(.orange)
+                            }
+                            ForEach(verdict.unchecked, id: \.self) { name in
+                                Label("Could not check \(name)", systemImage: "questionmark.circle")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    Section("Apple's protection") {
+                        ForEach(ProtectionVerdict.systemLines(model.protection.system,
+                                                              xprotect: model.protection.xprotect),
+                                id: \.self) { Text($0).font(.callout) }
+                        Text(ProtectionVerdict.profilesLimit)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if ProtectionVerdict.advisesAfterAHit(flagged: model.protection.threatPaths.count,
+                                                      quarantined: model.protection.quarantined.count) {
+                    Section("What to do now") {
+                        Text(ProtectionVerdict.afterAHit).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if !model.protection.threats.isEmpty {
+                    Section("Found") {
+                        ForEach(model.protection.threats) { finding in
+                            FindingRow(finding: finding, expanded: $expanded)
+                        }
+                    }
+                }
+                if let review = model.protection.report?.review, !review.isEmpty {
+                    Section("Worth a look") {
+                        Text("Sweep does not call these threats. Whether each one belongs on your Mac is for you to judge.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(review) { ReviewRow(finding: $0) }
+                    }
+                }
+                if let comparison = model.protection.comparison {
+                    SinceLastCheckSection(comparison: comparison)
+                }
+                let unchecked = model.protection.findings.filter { $0.threat == .unknown }
+                if !unchecked.isEmpty {
+                    Section("Not checked") {
+                        ForEach(unchecked) { finding in
+                            FindingRow(finding: finding, expanded: $expanded)
+                        }
+                    }
+                }
+                ProtectionListSections()
+                if let problem = model.protection.journalProblem {
+                    Section("Quarantine") {
+                        Label(problem, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
+                }
+                if !model.protection.quarantined.isEmpty {
+                    Section("Quarantined") {
+                        ForEach(model.protection.quarantined) { entry in
+                            QuarantineRow(entry: entry)
+                        }
+                    }
+                }
+                if !model.protection.removed.isEmpty {
+                    Section("Moved to Trash") {
+                        ForEach(model.protection.removed) { entry in
+                            QuarantineRow(entry: entry)
+                        }
+                    }
+                }
             }
             .listStyle(.inset)
 
@@ -324,6 +444,7 @@ struct ProtectionDetailView: View {
             ProtectionFooter(confirming: $confirming)
         }
         .frame(minWidth: 680, minHeight: 480)
+        .task { await model.protection.loadLists() }
         .confirmationDialog("Quarantine \(model.protection.selectedFindings.count) item(s)?",
                             isPresented: $confirming) {
             Button("Move to Quarantine", role: .destructive) {
@@ -331,8 +452,131 @@ struct ProtectionDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and you can put any of them back from this window.")
+            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and your own startup items that run it are stopped. You can put any of them back from this window.")
         }
+    }
+}
+
+/// What starts by itself, the update settings and the Remediator log.
+struct ProtectionListSections: View {
+    @Environment(AppModel.self) private var model
+    @State private var expanded = false
+
+    var body: some View {
+        if let lists = model.protection.lists {
+            Section("macOS updates and scans") {
+                ForEach(lists.updates, id: \.self) { Text($0).font(.callout) }
+                Text(lists.remediator).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Runs automatically") {
+                if lists.unreadableStartup > 0 {
+                    Text("Could not check \(lists.unreadableStartup) startup location(s).")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                DisclosureGroup("\(lists.startsItself.count) startup item(s) found", isExpanded: $expanded) {
+                    ForEach(lists.startsItself) { item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(item.name) · \(item.how)").font(.callout)
+                            Text(item.path).font(.callout).foregroundStyle(.tertiary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        } else {
+            Section("Runs automatically") {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading startup items, update settings and logs…").font(.callout)
+                }
+            }
+        }
+    }
+}
+
+/// Rule files Sweep will not use until the user approves them.
+struct RuleApprovalSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var pending: RuleApproval.File?
+
+    var body: some View {
+        Section("Rule files not used") {
+            ForEach(model.protection.waitingRules) { file in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name)
+                        Text(file.reason).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Approve…") { pending = file }
+                        .accessibilityLabel("Approve \(file.name)")
+                }
+            }
+            if let note = model.protection.approvalNote {
+                Text(note).font(.callout)
+            }
+        }
+        .confirmationDialog("Approve this rule file?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { file in
+            Button("Approve") { Task { await model.protection.approve(file) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { file in
+            Text(RuleApproval.question(for: file))
+        }
+    }
+}
+
+/// What changed since the check before this one.
+struct SinceLastCheckSection: View {
+    let comparison: SinceLastCheck
+    @State private var expanded = false
+
+    var body: some View {
+        Section("Since the last check") {
+            if let problem = comparison.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if !comparison.note.isEmpty {
+                Text(comparison.note).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if !comparison.rows.isEmpty {
+                DisclosureGroup("\(comparison.rows.count) change(s)", isExpanded: $expanded) {
+                    ForEach(comparison.rows) { row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.title).font(.callout.weight(.medium))
+                            ForEach([row.path, row.program.map { "Runs \($0)" }].compactMap { $0 }, id: \.self) {
+                                Text($0).font(.callout).foregroundStyle(.tertiary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Something the report-only checks noticed. Nothing to tick and nothing to quarantine.
+struct ReviewRow: View {
+    @Environment(AppModel.self) private var model
+    let finding: Finding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(finding.displayName).font(.body.weight(.medium))
+            Text(finding.path)
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            ForEach(Array(finding.signals.enumerated()), id: \.offset) { _, signal in
+                Text(signal.detail).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Reveal in Finder") { model.protection.reveal(finding.path) }
+                .buttonStyle(.link).font(.callout)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -344,6 +588,8 @@ struct FindingRow: View {
     @Environment(AppModel.self) private var model
     let finding: Finding
     @Binding var expanded: UUID?
+    @State private var offer: TrustRule.Offer?
+    @State private var question: TrustControls.Question?
 
     private var isExpanded: Bool { expanded == finding.id }
 
@@ -360,7 +606,7 @@ struct FindingRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(finding.displayName).font(.body.weight(.medium))
                     Text(finding.path)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -374,18 +620,38 @@ struct FindingRow: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            // Said before the button is pressed, since quarantining can reach these too.
+            if let others = finding.otherPersistence, !others.isEmpty {
+                Text("Also run at startup by: \(others.map(\.configPath).joined(separator: ", "))")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 12) {
                 Button(isExpanded ? "Hide evidence" : "Show evidence") {
                     expanded = isExpanded ? nil : finding.id
                 }
                 .buttonStyle(.link)
-                .font(.caption)
+                .font(.callout)
                 Button("Reveal in Finder") { model.protection.reveal(finding.path) }
                     .buttonStyle(.link)
-                    .font(.caption)
+                    .font(.callout)
+                if TrustControls.offers(for: finding, needsReview: model.settingsNeedReview) {
+                    if let rule = offer?.item {
+                        Button("Trust This Item…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                    if let rule = offer?.developer {
+                        Button("Trust This Developer…") { question = TrustControls.question(for: rule) }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                    }
+                }
                 if let pid = finding.runningPID {
                     Text("Running now (pid \(pid))")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
             }
@@ -400,20 +666,20 @@ struct FindingRow: View {
                                 .foregroundStyle(.tertiary)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(signal.detail).font(.caption)
+                                Text(signal.detail).font(.callout)
                                 Text(signal.name.map { "\(signal.source): \($0)" } ?? signal.source)
-                                    .font(.caption2)
+                                    .font(.callout)
                                     .foregroundStyle(.tertiary)
                             }
                         }
                     }
                     if let persistence = finding.persistence {
                         Text("Startup entry: \(persistence.configPath)")
-                            .font(.caption2)
+                            .font(.callout)
                             .foregroundStyle(.tertiary)
                     }
                     Text(finding.threat.meaning)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.top, 2)
                 }
@@ -423,6 +689,20 @@ struct FindingRow: View {
             }
         }
         .padding(.vertical, 4)
+        // Reads the signature and contents, so off the main actor.
+        .task(id: finding.id) {
+            guard finding.threat.isThreat else { return }
+            let finding = finding
+            offer = await Task.detached { TrustRule.offer(for: finding) }.value
+        }
+        .confirmationDialog(question?.title ?? "",
+                            isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
+                            presenting: question) { question in
+            Button("Trust") { model.trust(question.rule, hiding: finding) }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text(question.message)
+        }
     }
 }
 
@@ -433,13 +713,13 @@ struct ThreatBadge: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(threat.title)
-                .font(.caption.weight(.medium))
+                .font(.callout.weight(.medium))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(tint.opacity(0.18), in: Capsule())
                 .foregroundStyle(tint)
             Text(confidenceText)
-                .font(.caption2)
+                .font(.callout)
                 .foregroundStyle(.tertiary)
         }
         .accessibilityElement(children: .combine)
@@ -468,27 +748,86 @@ struct ThreatBadge: View {
 struct QuarantineRow: View {
     @Environment(AppModel.self) private var model
     let entry: QuarantineEntry
+    @State private var pending: PutBackStep?
+    @State private var confirmingTrash = false
 
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.displayName).font(.body)
                 Text(entry.originalPath)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
-                     + (entry.detectionName.map { ": \($0)" } ?? ""))
-                    .font(.caption2)
+                Text(history)
+                    .font(.callout)
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            Button("Put Back") { Task { await model.protection.restore(entry) } }
-            Button("Delete") { Task { await model.protection.discard(entry) } }
-                .foregroundStyle(.red)
+            Button("Put Back") {
+                let step = putBackStep
+                if step == .now {
+                    Task { await model.protection.restore(entry) }
+                } else {
+                    pending = step
+                }
+            }
+            if entry.removed == nil {
+                Button("Move to Trash") { confirmingTrash = true }
+                    .foregroundStyle(.red)
+            }
         }
         .padding(.vertical, 2)
+        .confirmationDialog("Put back \(entry.displayName)?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { step in
+            switch step {
+            case .ask(_, let confirmed):
+                Button("Put Back", role: .destructive) {
+                    Task { await model.protection.restore(entry, confirmed: confirmed) }
+                }
+            case .chooseFolder:
+                Button("Choose Folder…") { chooseFolder() }
+            case .now:
+                EmptyView()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { step in
+            Text(step.message)
+        }
+        .confirmationDialog("Move \(entry.displayName) to the Trash?", isPresented: $confirmingTrash) {
+            Button("Move to Trash", role: .destructive) { Task { await model.protection.moveToTrash(entry) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It still cannot run from the Trash. You can put it back from this window until you empty the Trash.")
+        }
+    }
+
+    private var putBackStep: PutBackStep {
+        let held = model.protection.quarantined + model.protection.removed
+        return PutBackStep.decide(entry, partner: held.first { $0.id == entry.linked },
+                                  trust: model.protection.entryTrust,
+                                  stoppedMatching: model.protection.restorable.contains { $0.id == entry.id })
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose a folder to put \(entry.displayName) in."
+        panel.prompt = "Put It Here"
+        guard panel.runModal() == .OK, let folder = panel.url?.path else { return }
+        Task { await model.protection.restore(entry, into: folder) }
+    }
+
+    private var history: String {
+        var text = "Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
+        if let removed = entry.removed {
+            text += ", moved to Trash \(removed.formatted(.relative(presentation: .named)))"
+        }
+        return text + (entry.detectionName.map { ": \($0)" } ?? "")
     }
 }
 
@@ -502,8 +841,13 @@ struct OutcomeRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(outcome.displayName).font(.callout)
+                // Put back somewhere else than it came from, so say where.
+                if outcome.status == .restored {
+                    Text(outcome.path).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
                 if let reason = outcome.reason {
-                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                    Text(reason).font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -514,6 +858,7 @@ struct OutcomeRow: View {
         switch outcome.status {
         case .quarantined: "shield.fill"
         case .restored: "arrow.uturn.backward.circle"
+        case .trashed: "trash"
         case .refused: "hand.raised"
         case .failed: "exclamationmark.triangle"
         case .needsRestart: "arrow.clockwise.circle"
@@ -522,7 +867,7 @@ struct OutcomeRow: View {
 
     private var tint: Color {
         switch outcome.status {
-        case .quarantined, .restored: .green
+        case .quarantined, .restored, .trashed: .green
         case .refused, .needsRestart: .orange
         case .failed: .red
         }
@@ -536,25 +881,30 @@ struct ProtectionFooter: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
+                if let selfProblem = model.protection.selfProblem {
+                    Text(selfProblem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
                 if let definitions = model.protection.definitions {
                     Text("Definitions: \(definitions.summary)"
                          + (definitions.trust == .unverified
                             ? " — matches are shown for review, never removed automatically" : ""))
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(definitions.isStale() ? .orange : .secondary)
                 } else {
                     Text("No threat definitions downloaded yet.")
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
                 if !model.protection.ruleSetProblems.isEmpty {
                     Text("Some rule sets did not load: \(model.protection.ruleSetProblems.joined(separator: "; "))")
-                        .font(.caption2)
+                        .font(.callout)
                         .foregroundStyle(.orange)
                 }
                 if !model.protection.restorable.isEmpty {
                     Text("\(model.protection.restorable.count) quarantined item(s) no longer match anything, so you can put them back.")
-                        .font(.caption2)
+                        .font(.callout)
                         .foregroundStyle(.green)
                 }
             }

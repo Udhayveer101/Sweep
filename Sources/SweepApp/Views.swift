@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import SweepCore
 
 // MARK: - Home
@@ -8,28 +9,29 @@ struct HomeView: View {
 
     var body: some View {
         @Bindable var model = model
-        // The content scrolls and the history strip stays put, so a short window never clips
-        // the header and never produces two competing scroll areas.
         VStack(spacing: 0) {
+            ThreatBanner()
             ScrollView(.vertical) {
-                VStack(spacing: 24) {
-                    BrandMark(size: 88)
-
-                    VStack(spacing: 8) {
+                VStack(spacing: 28) {
+                    // One idea per band, read top to bottom: what this is, the one action, then context.
+                    VStack(spacing: 14) {
+                        BrandMark(size: 72)
                         Text("Sweep")
-                            .font(.system(size: 34, weight: .semibold, design: .rounded))
-                        Text("Finds files your Mac no longer needs, explains why, and moves them to the Trash so you can change your mind.")
-                            .font(.callout)
+                            .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        Text("Find files your Mac no longer needs. Nothing is deleted until you say so. What you clean goes to the Trash first, except items already in the Trash, which are deleted for good.")
+                            .font(.title3)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 480)
                     }
+                    .reveal(0)
 
-                    // One scanning control group: Scan is the primary action, Protection is the
-                    // optional qualifier sitting beside it at the same height and baseline.
-                    HStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         Button(action: model.startScan) {
-                            Text("Scan").frame(width: 120)
+                            Text("Scan My Mac")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 200, height: 30)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
@@ -39,41 +41,38 @@ struct HomeView: View {
                             isOn: Binding(
                                 get: { model.settings.protectionEnabled },
                                 set: { model.setProtectionEnabled($0) }),
-                            // Changing what a running scan covers halfway through would make the
-                            // result describe neither choice, so the control waits it out.
-                            isEnabled: !model.isBusy)
+                            isEnabled: !model.isBusy && !model.protection.isScanning)
+                        Text(model.settings.protectionEnabled
+                             ? "Also checks for malware. Storage results appear first, while the check carries on."
+                             : "Storage only.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button("Check for Malware Only") { model.protection.startScan() }
+                            .buttonStyle(.link)
+                            .disabled(model.isBusy || model.protection.isScanning)
+                        UninstallButton().buttonStyle(.link)
                     }
+                    .reveal(1)
 
-                    Text(model.settings.protectionEnabled
-                         ? "Scans also check for malware. That takes a few minutes longer."
-                         : "Scans cover storage only.")
-                        .font(.footnote)
-                        .foregroundStyle(.tertiary)
-                        .animation(.smooth(duration: 0.25), value: model.settings.protectionEnabled)
-
-                    StoragePanel()
+                    if !model.recovered.isEmpty {
+                        RecoveryBanner()
+                    }
 
                     if model.fullDiskAccess == .denied {
-                        PermissionBanner()
+                        PermissionBanner().reveal(2)
                     }
 
-                    if let last = model.history.first {
-                        Text("Last cleanup \(last.finished.formatted(.relative(presentation: .named))), \(Format.bytes(last.verifiedBytesFreed)) freed.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    StoragePanel().reveal(3)
                 }
-                // Top-anchored: the window opens showing the logo and title, never mid-page.
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 32)
-                .padding(.top, 28)
-                .padding(.bottom, 24)
+                .padding(.top, 36)
+                .padding(.bottom, 28)
             }
-            // Only bounces when there is genuinely more content than window.
             .scrollBounceBehavior(.basedOnSize)
 
-            // Separated from the scroll area, so content that scrolls past ends at a clear
-            // edge instead of colliding with the strip.
+            ProtectionRow(offersCheck: false)
+
             if !model.history.isEmpty {
                 Divider()
                 HistoryStrip()
@@ -84,6 +83,62 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shown after a cleanup was cut short, so what it had already moved is not lost track of.
+struct RecoveryBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Sweep was closed during a cleanup", systemImage: "exclamationmark.arrow.circlepath")
+                .font(.headline)
+            if let result = model.recoveredResult {
+                Text("Put \(result.restored.count) item(s) back.")
+                ForEach(result.failed, id: \.path) { failure in
+                    note("\((failure.path as NSString).lastPathComponent): \(failure.reason)")
+                }
+                Button("OK") { model.dismissRecovered() }
+            } else {
+                let restorable = model.recoveredRestorable
+                let deleted = model.recovered.filter { $0.status == .deleted }.count
+                let unsure = model.recovered.filter { $0.status == .failed }
+                if !restorable.isEmpty {
+                    Text("\(restorable.count) item(s) had already been moved to the Trash. You can put them back.")
+                    note(restorable.map(\.displayName).formatted(.list(type: .and)))
+                        .lineLimit(3)
+                } else if unsure.isEmpty && deleted == 0 {
+                    Text("It had already moved some items. Sweep could not find them in the Trash.")
+                }
+                if deleted > 0 {
+                    Text("\(deleted) item(s) that were in the Trash had already been deleted for good.")
+                }
+                ForEach(unsure) { outcome in
+                    note("\(outcome.displayName): \(outcome.reason ?? "Look for it in the Trash.")")
+                }
+                HStack {
+                    if model.isUndoing {
+                        ProgressView().controlSize(.small)
+                        Text("Putting things back…")
+                    } else {
+                        if !restorable.isEmpty {
+                            Button("Put Back") { model.putBackRecovered() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        Button(restorable.isEmpty ? "OK" : "Leave in Trash") { model.dismissRecovered() }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
     }
 }
 
@@ -112,18 +167,92 @@ struct PermissionBanner: View {
 
 struct HistoryStrip: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if !model.history.isEmpty {
-            let total = model.history.reduce(0) { $0 + $1.verifiedBytesFreed }
-            HStack(spacing: 6) {
-                Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
-                Text("\(model.history.count) previous cleanup(s), \(Format.bytes(total)) freed in total.")
-                Text("Stored only on this Mac.").foregroundStyle(.tertiary)
+        if let last = model.history.first {
+            HStack(spacing: 12) {
+                Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(last.sizePhrase). All cleanups: \(model.history.sizePhrase).",
+                      systemImage: "clock.arrow.circlepath")
+                    .foregroundStyle(.secondary)
+                Button("History…") { openWindow(id: "history") }
+                    .buttonStyle(.link)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            .font(.callout)
         }
+    }
+}
+
+// MARK: - Protection while it runs
+
+/// The protection line. While a check is running it says so and gives no verdict; a stopped or
+/// failed one says that. Only a finished check reaches `ProtectionStatusRow`.
+struct ProtectionRow: View {
+    @Environment(AppModel.self) private var model
+    /// Whether to offer a check when none has run.
+    let offersCheck: Bool
+
+    var body: some View {
+        let protection = model.protection
+        // Shown before and after a check: a changed file is not news that can wait for one.
+        ForEach(protection.tamperWarnings + [protection.journalProblem].compactMap { $0 }, id: \.self) { warning in
+            row {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(warning).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+        }
+        switch protection.run.state {
+        case .running(let phase):
+            row {
+                ProgressView().controlSize(.small)
+                Text("Still checking for malware: \(phase.title)"
+                     + (protection.examined > 0 ? " · \(protection.examined) checked" : ""))
+                Spacer()
+                Button("Stop") { protection.cancel() }.buttonStyle(.link)
+            }
+        case .stopped:
+            row {
+                Text("The malware check was stopped, so it reached no result.")
+                Spacer()
+                checkButton
+            }
+        case .failed(let message):
+            row {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                checkButton
+            }
+        case .finished:
+            if let finished = protection.report?.finished {
+                Text("Malware check finished \(finished.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
+            ProtectionStatusRow()
+        case .idle:
+            if offersCheck {
+                row {
+                    Text("Malware has not been checked.").foregroundStyle(.secondary)
+                    Spacer()
+                    checkButton
+                }
+            }
+        }
+    }
+
+    private var checkButton: some View {
+        Button("Check for Malware") { model.protection.startScan() }.buttonStyle(.link)
+            .disabled(model.isBusy)
+    }
+
+    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8, content: content)
+            .font(.callout)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
     }
 }
 
@@ -131,39 +260,65 @@ struct HistoryStrip: View {
 
 struct ScanningView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if let category = model.expandedCategory, model.scanProgress.result(for: category) != nil {
+            opened(category)
+        } else {
+            progress
+        }
+    }
+
+    /// A finished category, to look at while the others are still being scanned.
+    private func opened(_ category: SweepCategory) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button("Back to Scan") { model.expandedCategory = nil }
+                    .keyboardShortcut(.cancelAction)
+                ProgressView().controlSize(.small)
+                Text("Still scanning, so this list can change. You can choose what to clean when the scan finishes.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Cancel Scan", role: .cancel) { model.cancelScan() }
+            }
+            .padding(12)
+            Divider()
+            ItemList(category: category)
+        }
+    }
+
+    private var progress: some View {
         VStack(spacing: 20) {
             Spacer()
             ProgressView()
                 .controlSize(.large)
             Text("Looking through your home folder…")
                 .font(.title3)
-            Text("Nothing is deleted during a scan.")
-                .font(.footnote)
+            Text("Nothing is deleted during a scan. Open a finished category to look through it.")
+                .font(.callout)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(SweepCategory.allCases, id: \.self) { category in
-                    HStack(spacing: 8) {
-                        if model.completedCategories.contains(category) {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        } else if model.scanningCategories.contains(category) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "circle.dotted").foregroundStyle(.tertiary)
-                        }
-                        Text(category.title)
-                            .foregroundStyle(model.completedCategories.contains(category) ? .primary : .secondary)
-                        Spacer()
+                    Button { model.expandedCategory = category } label: {
+                        ScanningRow(category: category).contentShape(Rectangle())
                     }
-                    .font(.callout)
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain)
+                    .disabled(model.scanProgress.result(for: category) == nil)
                 }
             }
-            .frame(width: 320)
+            .frame(width: 360)
             .padding(16)
             .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+
+            Text("Found so far: \(Format.bytes(model.scanProgress.totalBytes))")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.scanProgress.totalBytes)
 
             if let phase = model.protection.phase {
                 HStack(spacing: 8) {
@@ -183,6 +338,48 @@ struct ScanningView: View {
             Spacer()
         }
         .padding(32)
+    }
+}
+
+struct ScanningRow: View {
+    @Environment(AppModel.self) private var model
+    let category: SweepCategory
+
+    var body: some View {
+        let result = model.scanProgress.result(for: category)
+        HStack(spacing: 8) {
+            if let result {
+                // A tick only for a category that was read in full.
+                if !result.readInFull {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+            } else if model.scanningCategories.contains(category) {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "circle.dotted").foregroundStyle(.tertiary)
+            }
+            Text(category.title)
+                .foregroundStyle(result == nil ? .secondary : .primary)
+            Spacer()
+            if let result {
+                Text(summary(result))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func summary(_ result: CategoryResult) -> String {
+        if result.failure != nil { return "not scanned" }
+        let counted = result.removableCount == 0 ? "" : "\(result.removableCount) · \(Format.bytes(result.totalBytes))"
+        let found = [counted, result.shownOnlyNote ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !result.readInFull else { return found.isEmpty ? "nothing found" : found }
+        return found.isEmpty ? "could not check" : found + ", partly checked"
     }
 }
 
@@ -206,7 +403,7 @@ struct ResultsView: View {
                 // window frame in this single-window app.
                 HStack(spacing: 0) {
                     CategorySidebar()
-                        .frame(width: 270)
+                        .frame(width: 340)
                     Divider()
                     Group {
                         if let category = model.expandedCategory {
@@ -219,55 +416,77 @@ struct ResultsView: View {
                 }
                 .frame(maxHeight: .infinity)
             }
+            if let note = NeverShow.note(hidden: model.neverShown) {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
+            if let report = model.report { LeftOutLists(report: report) }
+            if let line = model.report?.hiddenLine {
+                Text(line)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.vertical, 6)
+            }
             Divider()
             // Protection is reachable from here whatever it found: a security feature that
             // only appears when something is wrong cannot be checked, only reacted to.
-            ProtectionStatusRow()
+            ProtectionRow(offersCheck: true)
             Divider()
             ResultsFooter(confirming: $confirming)
         }
         .confirmationDialog(confirmTitle, isPresented: $confirming) {
-            Button(model.settings.deletePermanently ? "Delete Permanently" : "Move to Trash",
+            Button(trashCount == model.selection.count ? "Delete Permanently" : "Clean",
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(model.selection.cancelIsDefault ? .defaultAction : .cancelAction)
         } message: {
-            Text(confirmMessage)
+            Text(model.selection.confirmMessage)
         }
     }
 
     private var confirmTitle: String {
-        "Clean \(model.selectedItems.count) item(s), \(Format.bytes(model.selectedBytes))?"
+        "Clean \(model.selection.count) item(s), \(Format.bytes(model.selectedBytes))?"
     }
 
-    private var confirmMessage: String {
-        let trashPart = model.settings.deletePermanently
-            ? "These will be deleted permanently and cannot be recovered. You turned this on in Settings."
-            : "Everything goes to the Trash, so you can put it back. Sweep also offers a 15-second undo afterwards."
-        let trashCategory = model.selectedItems.contains { $0.category == .trash }
-            ? " Items already in the Trash are removed permanently, which is what emptying the Trash means."
-            : ""
-        return trashPart + trashCategory
-    }
+    private var trashCount: Int { model.selection.trashCount }
 }
 
 struct EmptyResultsView: View {
+    @Environment(AppModel.self) private var model
     let report: ScanReport
 
     var body: some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "checkmark.circle")
+            Image(systemName: report.checkedEverything ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.system(size: 40, weight: .light))
-                .foregroundStyle(.green)
-            Text("Nothing worth cleaning").font(.title2)
-            Text("Sweep looked in every location it covers and found nothing it would recommend removing. That is a good result, not an error.")
+                .foregroundStyle(report.checkedEverything ? .green : .orange)
+            let words = NeverShow.emptyResults(checkedEverything: report.checkedEverything, hidden: model.neverShown)
+            Text(words.title).font(.title2)
+            Text(words.detail)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
+            ForEach(report.uncheckedRoots, id: \.self) { root in
+                Text("Could not check \(root)")
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 460)
+            }
+            ForEach(report.categories.filter { !$0.readInFull && !$0.wasBlocked }) { result in
+                Text(result.failure != nil ? "\(result.category.title) could not be scanned. Scan again."
+                     : "\(result.category.title): \(result.skipped.count) location(s) could not be read.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             if report.limitedByPermissions {
                 Text("Some locations were hidden from Sweep by macOS. Granting Full Disk Access would let it look in those too.")
-                    .font(.footnote)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
@@ -300,6 +519,7 @@ struct CategorySidebar: View {
 struct CategoryRow: View {
     @Environment(AppModel.self) private var model
     let result: CategoryResult
+    @State private var confirmingTrash = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -307,7 +527,12 @@ struct CategoryRow: View {
             // than expanding the selection, which is the destructive direction to guess wrong.
             Button {
                 let state = model.selectionState(for: result.category)
-                model.setSelection(for: result.category, selected: state == false)
+                // Cleaning these deletes them for good, so ticking them all is asked about first.
+                if state == false && result.category == .trash {
+                    confirmingTrash = true
+                } else {
+                    model.setSelection(for: result.category, selected: state == false)
+                }
             } label: {
                 Image(systemName: checkboxSymbol)
                     .foregroundStyle(model.selectionState(for: result.category) == false
@@ -315,21 +540,39 @@ struct CategoryRow: View {
                     .imageScale(.large)
             }
             .buttonStyle(.borderless)
-            .disabled(result.items.isEmpty)
+            .disabled(!result.items.contains(where: \.isSelectable))
             .help(selectionHelp)
             .accessibilityLabel("\(result.category.title): \(selectionHelp)")
+            .confirmationDialog("Select everything in the Trash?", isPresented: $confirmingTrash) {
+                Button("Select All", role: .destructive) {
+                    model.setSelection(for: result.category, selected: true)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Cleaning items that are already in the Trash deletes them for good. This cannot be undone.")
+            }
 
+            Image(systemName: result.category.symbol)
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 26)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(result.category.title)
+                Text(result.category.title).font(.body).lineLimit(1)
                 Text(subtitle)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             // A blocked category has no honest number to show, so it shows none.
-            Text(result.wasBlocked && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(!result.readInFull && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
+                if let note = result.shownOnlyNote {
+                    Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -344,7 +587,8 @@ struct CategoryRow: View {
     }
 
     private var selectionHelp: String {
-        switch model.selectionState(for: result.category) {
+        if !result.items.contains(where: \.isSelectable) { return "nothing here can be selected" }
+        return switch model.selectionState(for: result.category) {
         case true: "everything selected, click to clear"
         case false: "nothing selected, click to select all"
         default: "partly selected, click to clear"
@@ -354,29 +598,66 @@ struct CategoryRow: View {
     private var subtitle: String {
         if result.failure != nil { return "Could not be scanned" }
         if result.wasBlocked && result.items.isEmpty { return "Blocked by macOS" }
-        if result.items.isEmpty { return "Nothing found" }
+        if result.items.isEmpty && result.readInFull && model.hiddenByChoice[result.category] != nil {
+            return "All hidden by you"
+        }
+        if result.items.isEmpty { return result.readInFull ? "Nothing found" : "Could not check all of it" }
         let selected = result.items.filter { model.selection.contains($0.id) }.count
-        return "\(selected) of \(result.items.count) selected"
+        let unread = result.readInFull ? "" : ", some not checked"
+        if result.removableCount == 0 { return "Shown only" + unread }
+        return "\(selected) of \(result.removableCount) selected" + unread
     }
 }
 
 struct ItemList: View {
     @Environment(AppModel.self) private var model
     let category: SweepCategory
+    @State private var highlighted: UUID?
+    @State private var inspected: UUID?
+    @State private var search = ""
+    @State private var order = ItemOrder.suggested
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// While the scan runs the list comes from its progress and is for looking at only.
+    private var result: CategoryResult? {
+        model.phase == .scanning ? model.scanProgress.result(for: category) : model.result(for: category)
+    }
+    private var items: [Item] { result?.items ?? [] }
 
     var body: some View {
-        let result = model.result(for: category)
+        HStack(spacing: 0) {
+            column
+            if let item = items.first(where: { $0.id == inspected }) {
+                Divider()
+                ItemInspector(item: item) { inspected = nil }
+                    .frame(width: 270)
+            }
+        }
+        // A new category starts with its own list.
+        .onChange(of: category) { inspected = nil; highlighted = nil; search = "" }
+    }
+
+    @ViewBuilder private var column: some View {
+        @Bindable var model = model
+        let result = result
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(category.title).font(.title2)
+                Text(category.title).font(.title.weight(.semibold))
                 Text(category.consequence)
-                    .font(.callout)
+                    .font(.body)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let failure = result?.failure {
                     Label(failure.message, systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(.orange)
+                }
+                if let result, result.wasBlocked, !result.items.isEmpty {
+                    Label("Could not check \(result.unreadableRoots.joined(separator: ", ")). This list is not complete.",
+                          systemImage: "lock")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let skipped = result?.skipped, !skipped.isEmpty {
                     SkipSummary(skipped: skipped)
@@ -386,20 +667,60 @@ struct ItemList: View {
 
             Divider()
 
-            if model.items(in: category).isEmpty {
+            if items.isEmpty {
                 if result?.wasBlocked == true {
                     BlockedRootNotice(roots: result?.unreadableRoots ?? [])
+                } else if result?.failure != nil {
+                    ContentUnavailableView("Could not check this", systemImage: "exclamationmark.triangle",
+                                           description: Text("The scan of this category did not finish. Scan again."))
+                } else if let hidden = NeverShow.emptied(hidden: model.hiddenByChoice[category] ?? 0,
+                                                       readInFull: result?.readInFull != false) {
+                    ContentUnavailableView("Nothing to show here", systemImage: "eye.slash", description: Text(hidden))
+                } else if result?.readInFull == false {
+                    ContentUnavailableView("Not everything here could be checked", systemImage: "exclamationmark.triangle",
+                                           description: Text("Sweep found nothing in what it could read. It does not know what is in the rest."))
                 } else {
                     ContentUnavailableView("Nothing found here", systemImage: "tray",
                                            description: Text("Sweep checked this category and found nothing."))
                 }
             } else {
-                List {
-                    ForEach(model.items(in: category)) { item in
-                        ItemRow(item: item)
+                let all = items
+                let shown = order.arrange(all, search: search)
+                HStack(spacing: 8) {
+                    TextField("Search this list", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Sort", selection: $order) {
+                        ForEach(ItemOrder.allCases) { Text($0.title).tag($0) }
+                    }
+                    .fixedSize()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                if shown.count < all.count {
+                    Text("Showing \(shown.count) of \(all.count). Rows the search hides keep their ticks.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                }
+                List(selection: $highlighted) {
+                    ProjectRows(items: shown) { item in
+                        ItemRow(item: item, isInspected: inspected == item.id) {
+                            inspected = inspected == item.id ? nil : item.id
+                        }
+                        .tag(item.id)
                     }
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: order)
                 .listStyle(.inset)
+                .onKeyPress(.space) {
+                    guard let item = items.first(where: { $0.id == highlighted })
+                    else { return .ignored }
+                    model.quickLook(item)
+                    return .handled
+                }
+                .quickLookPreview($model.previewURL)
+                // A file flagged while it is on screen must not stay there.
+                .onChange(of: model.protection.flaggedPaths) { model.previewURL = nil }
             }
         }
     }
@@ -415,13 +736,13 @@ struct SkipSummary: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(skipped.prefix(50), id: \.self) { record in
                     Text("\(describe(record.reason)): \(record.path)")
-                        .font(.caption.monospaced())
+                        .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 if skipped.count > 50 {
-                    Text("…and \(skipped.count - 50) more.").font(.caption).foregroundStyle(.tertiary)
+                    Text("…and \(skipped.count - 50) more.").font(.callout).foregroundStyle(.tertiary)
                 }
             }
             .padding(.top, 4)
@@ -441,6 +762,7 @@ struct SkipSummary: View {
         case .symlink: "is a link"
         case .depthLimit: "nested too deeply"
         case .budgetExceeded: "too many files to measure fully"
+        case .cloudOnly: "in iCloud only, not downloaded"
         }
     }
 }
@@ -448,65 +770,142 @@ struct SkipSummary: View {
 struct ItemRow: View {
     @Environment(AppModel.self) private var model
     let item: Item
-    @State private var showDetail = false
+    let isInspected: Bool
+    let inspect: () -> Void
+    @State private var visual = RowVisual()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
-                                         set: { _ in model.toggle(item) }))
-                    .labelsHidden()
-                    .disabled(item.risk == .protected)
-                    .accessibilityLabel("Select \(item.displayName)")
+        let flagged = model.isFlagged(item)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                if !item.isSelectable || model.phase != .results {
+                    // Nothing to tick: Sweep never removes these, or the scan is not finished.
+                    Color.clear.frame(width: 14, height: 14).accessibilityHidden(true)
+                } else {
+                    Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
+                                             set: { _ in model.toggle(item) }))
+                        .labelsHidden()
+                        .accessibilityLabel("Select \(item.displayName)")
+                }
+
+                // The picture answers "which app or file is this?" before any text is read.
+                Group {
+                    if flagged {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.title2).foregroundStyle(.orange)
+                    } else if let image = visual.icon {
+                        Image(nsImage: image).resizable().scaledToFit()
+                            .overlay(alignment: .bottomTrailing) {
+                                if visual.removedApp {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }
+                            }
+                    } else {
+                        Image(systemName: item.category.symbol)
+                            .font(.title3)
+                            .foregroundStyle(.tint)
+                            .frame(width: 36, height: 36)
+                            .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .accessibilityLabel("The malware check flagged this")
+                .accessibilityHidden(!flagged)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayName).lineLimit(1).truncationMode(.middle)
-                    Text("\(item.fileCount) file(s) · last changed \(item.modified.formatted(.relative(presentation: .named)))")
-                        .font(.caption)
+                    Text(visual.appName ?? item.displayName)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("\(item.category.kindLabel) · changed \(item.modified.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)))")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let help = item.shownOnlyHelp {
+                        Text("Shown only. " + help)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if item.removesEverywhere {
+                        Text(Item.everywhereNote)
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                Spacer()
-                RiskBadge(risk: item.risk)
+                Spacer(minLength: 12)
+                if item.risk != .safe && item.displayOnly != true { RiskBadge(risk: item.risk) }
                 Text(Format.bytes(item.bytes))
-                    .font(.callout.monospacedDigit())
+                    .font(.body.monospacedDigit())
                     .frame(minWidth: 72, alignment: .trailing)
-                Button {
-                    showDetail.toggle()
-                } label: {
-                    Image(systemName: showDetail ? "chevron.up" : "info.circle")
+                Button(action: inspect) {
+                    Image(systemName: isInspected ? "info.circle.fill" : "info.circle").imageScale(.large)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Why Sweep suggests this")
-            }
-
-            if showDetail {
-                VStack(alignment: .leading, spacing: 6) {
-                    ConfidenceRow(confidence: item.confidence)
-                    ForEach(item.rationale, id: \.self) { r in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(r.rule).font(.caption.bold()).frame(width: 110, alignment: .leading)
-                            Text(r.detail).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if model.settings.showTechnicalDetail {
-                        Text(item.path).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                            .textSelection(.enabled)
-                    }
-                    Button("Reveal in Finder") { model.reveal(item.path) }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                }
-                .padding(.leading, 30)
-                .padding(.bottom, 4)
+                .help(item.displayOnly == true ? "Details" : "Why Sweep suggests this")
+                .accessibilityLabel(item.displayOnly == true
+                    ? "Details for \(item.displayName)" : "Why Sweep suggests \(item.displayName)")
             }
         }
+        .padding(.vertical, 4)
+        .task(id: "\(item.path)|\(flagged)|\(model.protection.flaggedPaths.contains(item.path))") {
+            visual = await ItemOwner.visual(for: item, policy: model.previewPolicy, flagged: flagged)
+        }
         .contextMenu {
+            Button("Quick Look") { model.quickLook(item) }
+                .disabled(flagged)
             Button("Reveal in Finder") { model.reveal(item.path) }
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.path, forType: .string)
             }
+            // The Trash is emptied from here, so nothing in it is hidden.
+            if model.phase == .results && item.category != .trash {
+                Divider()
+                Button("Never Show This") { model.neverShow(item) }
+                    .disabled(model.settingsNeedReview)
+            }
+        }
+    }
+}
+
+/// The "why" for one row, beside the list.
+struct ItemInspector: View {
+    @Environment(AppModel.self) private var model
+    let item: Item
+    let close: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.displayName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(action: close) { Image(systemName: "xmark.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Close details")
+                }
+                Text("\(item.fileCount) file(s) · \(Format.bytes(item.bytes))")
+                    .font(.callout).foregroundStyle(.secondary)
+                // Confidence is about a suggestion to remove, which a shown-only row is not.
+                if item.displayOnly != true { ConfidenceRow(confidence: item.confidence) }
+                ForEach(item.rationale, id: \.self) { reason in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reason.rule).font(.callout.bold())
+                        Text(reason.detail).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if model.settings.showTechnicalDetail {
+                    Text(item.path).font(.callout.monospaced()).foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                }
+                Button("Show in Finder") { model.reveal(item.path) }
+                    .buttonStyle(.link)
+                    .font(.callout)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -516,9 +915,9 @@ struct RiskBadge: View {
 
     var body: some View {
         Text(label)
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
             .background(color.opacity(0.15), in: Capsule())
             .foregroundStyle(color)
             .accessibilityLabel("Risk: \(label)")
@@ -545,37 +944,43 @@ struct RiskBadge: View {
 
 struct ResultsFooter: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var confirming: Bool
 
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(model.selectedItems.count) item(s) selected, \(Format.bytes(model.selectedBytes))")
-                    .font(.callout.monospacedDigit())
-                if let report = model.report {
-                    Text(footnote(report)).font(.caption).foregroundStyle(.secondary)
-                }
+                Text(Format.bytes(model.selectedBytes))
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.selectedBytes)
+                Text("\(model.selection.count) item(s) selected" + extra)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button(model.selection.isEmpty ? "Select Recommended" : "Clear Selection") {
                 model.selection.isEmpty ? model.selectRecommended() : model.clearSelection()
             }
+            .buttonStyle(.link)
             Button("Start Over") { model.reset() }
-            Button(model.settings.deletePermanently ? "Delete…" : "Move to Trash…") {
+            Button("Clean…") {
                 confirming = true
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.selectedItems.isEmpty)
-            .keyboardShortcut(.defaultAction)
+            .controlSize(.large)
+            .disabled(model.selection.isEmpty || model.settingsNeedReview)
+            .help(model.settingsNeedReview ? "Check your protected list first." : "")
         }
         .padding(16)
     }
 
-    private func footnote(_ report: ScanReport) -> String {
-        var parts = ["Found \(Format.bytes(report.totalBytes)) in total"]
-        if report.limitedByPermissions { parts.append("some locations were hidden by macOS") }
-        if report.partial { parts.append("the scan finished only partly") }
-        return parts.joined(separator: " · ") + "."
+    private var extra: String {
+        guard let report = model.report else { return "" }
+        if report.limitedByPermissions { return ". Some locations were hidden by macOS." }
+        if !report.partial && !report.checkedEverything { return ". Some places could not be checked." }
+        if report.partial { return ". The scan finished only partly." }
+        return ""
     }
 }
 
@@ -590,16 +995,17 @@ struct CleaningView: View {
             if let progress = model.cleanupProgress, progress.total > 0 {
                 ProgressView(value: Double(progress.completed), total: Double(progress.total))
                     .frame(width: 320)
+                    .accessibilityLabel("Cleanup progress")
                 Text(progress.current).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).frame(width: 320)
-                Text("\(progress.completed) of \(progress.total)").font(.caption).foregroundStyle(.tertiary)
+                Text("\(progress.completed) of \(progress.total)").font(.callout).foregroundStyle(.tertiary)
             } else {
                 ProgressView().controlSize(.large)
                 Text("Cleaning up…").font(.title3)
             }
             Button("Stop", role: .cancel) { model.cancelCleanup() }
             Text("Stopping keeps whatever has already been moved to the Trash.")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.callout).foregroundStyle(.tertiary)
             Spacer()
         }
         .padding(32)
@@ -613,6 +1019,7 @@ struct DoneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ThreatBanner()
             if let report = model.cleanupReport {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -633,12 +1040,15 @@ struct DoneView: View {
                     .padding(24)
                 }
             }
+            ProtectionRow(offersCheck: false)
             Divider()
             HStack {
                 Spacer()
+                // No Return shortcut while Put Back is on offer: leaving this screen takes it away.
                 Button("Done") { model.reset() }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(model.canUndo ? nil : .defaultAction)
+                    .disabled(model.isUndoing)
             }
             .padding(16)
         }
@@ -649,8 +1059,8 @@ struct DoneView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(report.cancelled ? "Cleanup stopped" : "Cleanup finished")
                 .font(.title2)
-            // The headline number is what verification confirmed is gone, not what was attempted.
-            Text("\(Format.bytes(report.verifiedBytesFreed)) freed, confirmed by re-checking each item after removal.")
+            // Only what a re-check confirmed had left its place is counted.
+            Text(model.undoResult.map { afterPutBack(report, $0) } ?? report.sizeSentence)
                 .foregroundStyle(.secondary)
             if !report.problems.isEmpty {
                 Text("\(report.problems.count) item(s) were left alone. Each one is listed below with the reason.")
@@ -658,6 +1068,18 @@ struct DoneView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+extension DoneView {
+    /// Once Put Back has run, "moved to Trash" would no longer be true.
+    fileprivate func afterPutBack(_ report: CleanupReport, _ result: Restorer.Result) -> String {
+        let back = result.failed.isEmpty ? "What went to the Trash has been put back."
+            : "Some items could not be put back. Each one is listed below."
+        guard report.freedBytes > 0 else { return back }
+        let freed = CleanupReport.sizePhrase(moved: 0, freed: report.freedBytes,
+                                             upTo: report.sizeIsUpperBound == true)
+        return "\(freed). \(back)"
     }
 }
 
@@ -672,24 +1094,29 @@ struct UndoBanner: View {
                 if !result.failed.isEmpty {
                     ForEach(result.failed, id: \.path) { failure in
                         Text("\(( failure.path as NSString).lastPathComponent): \(failure.reason)")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout).foregroundStyle(.secondary)
                     }
+                }
+            } else if model.isUndoing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Putting things back…").font(.headline)
                 }
             } else {
                 HStack {
-                    Label("Everything went to the Trash", systemImage: "trash")
+                    Label(model.cleanupReport?.putBackHeadline ?? "", systemImage: "trash")
                         .font(.headline)
                     Spacer()
                     Button(model.undoSecondsRemaining > 0
-                           ? "Put Everything Back (\(model.undoSecondsRemaining))"
-                           : "Put Everything Back") { model.undoCleanup() }
+                           ? "Put Back (\(model.undoSecondsRemaining))"
+                           : "Put Back") { model.undoCleanup() }
                         .buttonStyle(.borderedProminent)
                     if model.undoSecondsRemaining > 0 {
                         Button("Keep") { model.dismissUndo() }
                     }
                 }
-                Text("This stays available while you are on this screen. Afterwards the items remain in the Trash, so you can still recover them there until you empty it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("This stays available while you are on this screen. Afterwards what went to the Trash stays there, so you can still recover it until you empty it.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .padding(16)
@@ -710,8 +1137,9 @@ struct ProblemList: View {
                         .foregroundStyle(outcome.status == .failed ? .red : .orange)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(outcome.displayName)
-                        Text(outcome.reason ?? "No reason recorded.")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(outcome.inUseBy.flatMap(appName).map { "Quit \($0) to clean this." }
+                             ?? outcome.reason ?? "No reason recorded.")
+                            .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -719,6 +1147,20 @@ struct ProblemList: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// The app a person can quit, or nil when `who` is a background process: then the plain
+    /// reason is shown. `inUseBy` is a bundle identifier, an app name or a process name.
+    private func appName(_ who: String) -> String? {
+        // An installed app keeps its name here after the user has quit it.
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: who) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        let running = NSWorkspace.shared.runningApplications.contains {
+            $0.activationPolicy != .prohibited
+                && ($0.localizedName == who || $0.bundleURL?.deletingPathExtension().lastPathComponent == who)
+        }
+        return running ? who : nil
     }
 }
 
@@ -734,8 +1176,8 @@ struct SucceededList: View {
                         Text(outcome.displayName).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text(outcome.status == .deleted ? "deleted" : "in Trash")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(Format.bytes(outcome.bytes)).font(.caption.monospacedDigit())
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text(Format.bytes(outcome.bytes)).font(.callout.monospacedDigit())
                     }
                 }
             }
@@ -748,46 +1190,184 @@ struct SucceededList: View {
 
 // MARK: - Settings
 
-struct SettingsView: View {
+/// Shown when the settings file could not be read. Cleaning stays off until it is answered.
+struct SettingsReviewBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if model.settingsNeedReview {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Check your protected list before cleaning", systemImage: "exclamationmark.triangle")
+                    .font(.headline)
+                Text([model.settingsProblem, "Cleaning is off until you confirm this list."]
+                    .compactMap { $0 }.joined(separator: " "))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.settings.protectedPaths.isEmpty {
+                    Text("No protected folders.").font(.callout)
+                }
+                ForEach(model.settings.protectedPaths, id: \.self) { path in
+                    Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                }
+                HStack {
+                    Button("Add…") { model.addProtectedPath() }
+                    Button("This List Is Right") { model.confirmProtectedList() }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.1))
+        } else if let problem = model.settingsProblem {
+            // Nothing is blocked, but a changed copy must not go unsaid.
+            HStack {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                Spacer()
+                Button("OK") { model.settingsProblem = nil }
+            }
+            .padding(16)
+            .background(.orange.opacity(0.1))
+        }
+    }
+}
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var pathToRemove: String?
+
+    var body: some View {
         @Bindable var model = model
-        TabView {
-            Form {
+        Form {
                 Section("Protected paths") {
                     Text("Sweep never touches these, on top of the locations it always protects.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(.secondary)
                     ForEach(model.settings.protectedPaths, id: \.self) { path in
                         HStack {
-                            Text(path).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                            Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button("Remove") {
-                                model.settings.protectedPaths.removeAll { $0 == path }
-                                model.saveSettings()
-                            }
-                            .buttonStyle(.link)
+                            Button("Remove…") { pathToRemove = path }
+                                .buttonStyle(.link)
+                                .accessibilityLabel("Stop protecting \(path)")
                         }
                     }
                     Button("Add…") { model.addProtectedPath() }
                 }
+                if let rules = model.settings.trustRules, !rules.isEmpty {
+                    Section("Trusted") {
+                        Text("Sweep does not list these. Removing one takes effect at the next check.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(rules) { rule in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rule.name)
+                                    Text(TrustControls.scope(of: rule))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.trustRules?.removeAll { $0.id == rule.id }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Stop trusting \(rule.name), \(TrustControls.scope(of: rule))")
+                            }
+                        }
+                    }
+                }
+                if let hidden = model.settings.neverShow, !hidden.isEmpty {
+                    Section("Never shown") {
+                        Text("Sweep does not list these. Removing one lists it again at the next scan.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        ForEach(hidden, id: \.self) { path in
+                            HStack {
+                                Text(path).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Button("Remove") {
+                                    model.settings.neverShow?.removeAll { $0 == path }
+                                    model.saveSettings()
+                                }
+                                .buttonStyle(.link)
+                                .disabled(model.settingsNeedReview)
+                                .accessibilityLabel("Show \(path) again")
+                            }
+                        }
+                    }
+                }
+                FeedKeySection()
+                Section("Updates") {
+                    LabeledContent("Version \(Bundle.main.shortVersion)") {
+                        Button("Check for Updates…") { model.updates.checkNow() }
+                            .disabled(model.updates.isWorking)
+                    }
+                    Text(model.updates.available.map { "Sweep \($0.version) is available. Install it from the main window." }
+                         ?? model.updates.notice
+                         ?? "Sweep checks GitHub once a day and asks before installing anything.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Section("Advanced") {
                     Toggle("Show file paths and technical detail", isOn: $model.settings.showTechnicalDetail)
                         .onChange(of: model.settings.showTechnicalDetail) { model.saveSettings() }
-                    Toggle("Delete permanently instead of moving to the Trash",
-                           isOn: $model.settings.deletePermanently)
-                        .onChange(of: model.settings.deletePermanently) { model.saveSettings() }
-                    Text("Leaving this off is what makes a mistaken cleanup recoverable.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
-            .tabItem { Label("General", systemImage: "gear") }
-
-            HistoryView()
-                .tabItem { Label("History", systemImage: "clock") }
-        }
         .frame(width: 520, height: 420)
+        .confirmationDialog("Stop protecting this?",
+                            isPresented: Binding(get: { pathToRemove != nil },
+                                                 set: { if !$0 { pathToRemove = nil } }),
+                            presenting: pathToRemove) { path in
+            Button("Stop Protecting", role: .destructive) {
+                model.settings.protectedPaths.removeAll { $0 == path }
+                model.saveSettings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { path in
+            Text("Sweep may list files in \(path) in future scans.")
+        }
+    }
+}
+
+/// The optional key for the feeds that ask for one. Kept in the Keychain, never shown again.
+struct FeedKeySection: View {
+    @Environment(AppModel.self) private var model
+    @State private var key = ""
+
+    private var typed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Section("Protection") {
+            SecureField("abuse.ch Auth-Key", text: $key)
+                .onSubmit(save)
+            HStack {
+                Button("Save Key", action: save)
+                    .disabled(typed.isEmpty)
+                if model.protection.hasFeedKey {
+                    Button("Forget Saved Key") { store("") }
+                }
+            }
+            Text(model.protection.hasFeedKey
+                 ? "A key is saved in your Keychain."
+                 : "Optional. Without a key, Update Definitions skips the abuse.ch feeds.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let problem = model.protection.feedKeyProblem {
+                Text(problem).font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func save() {
+        guard !typed.isEmpty else { return }
+        store(typed)
+    }
+
+    private func store(_ value: String) {
+        guard model.protection.saveFeedKey(value) else { return }
+        key = ""
+        // An older copy still waiting in the settings file would be used after this one is gone.
+        guard model.settings.threatFeedAuthKey != nil else { return }
+        model.settings.threatFeedAuthKey = nil
+        model.saveSettings()
     }
 }
 
@@ -797,7 +1377,9 @@ struct HistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            if model.history.isEmpty {
+            if !model.historyLoaded {
+                ProgressView("Reading history…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.history.isEmpty {
                 ContentUnavailableView("No cleanups yet", systemImage: "clock",
                                        description: Text("Sweep records every cleanup here, on this Mac only."))
             } else if query.isEmpty {
@@ -805,8 +1387,8 @@ struct HistoryView: View {
                     ForEach(model.history) { report in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.finished.formatted(date: .abbreviated, time: .shortened))
-                            Text("\(Format.bytes(report.verifiedBytesFreed)) freed · \(report.succeeded.count) removed · \(report.problems.count) left alone")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("\(report.sizePhrase) · \(report.succeeded.count) removed · \(report.problems.count) left alone")
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -820,8 +1402,8 @@ struct HistoryView: View {
                     ForEach(matches) { outcome in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(outcome.displayName).lineLimit(1).truncationMode(.middle)
-                            Text("\(outcome.category.title) · \(Format.bytes(outcome.bytes)) · \(outcome.status.rawValue)")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("\(outcome.categoryTitle) · \(Format.bytes(outcome.bytes)) · \(outcome.status.rawValue)")
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -856,7 +1438,7 @@ struct BlockedRootNotice: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(roots, id: \.self) { root in
                     Text(root)
-                        .font(.caption.monospaced())
+                        .font(.callout.monospaced())
                         .foregroundStyle(.tertiary)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -881,10 +1463,10 @@ struct ConfidenceRow: View {
     let confidence: Confidence
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Confidence").font(.caption.bold()).frame(width: 110, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Confidence").font(.callout.bold())
             Text("\(strength): \(explanation)")
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -925,7 +1507,7 @@ struct StoragePanel: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("This Mac").font(.headline)
+                Text("Storage").font(.headline)
                 Spacer()
                 Button("What Sweep covers…") { model.showingCoverage = true }
                     .buttonStyle(.link)
@@ -933,21 +1515,14 @@ struct StoragePanel: View {
             }
 
             if let storage = model.storage {
-                HStack(spacing: 18) {
-                    figure("Capacity", storage.totalCapacity)
-                    figure("Used", storage.usedCapacity)
-                    figure("Free", storage.freeCapacity)
-                }
-                if storage.reclaimableByMacOS > 0 {
-                    Text("Free space includes \(Format.bytes(storage.reclaimableByMacOS)) macOS can reclaim by itself: caches, local snapshots and files already stored in iCloud. Counting it as free is what System Settings does too.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Read from this volume \(storage.measuredAt.formatted(date: .omitted, time: .standard)).")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityLabel("Figures read at \(storage.measuredAt.formatted(date: .omitted, time: .standard))")
+                ProgressView(value: Double(storage.usedCapacity), total: Double(max(storage.totalCapacity, 1)))
+                    .accessibilityHidden(true)
+                Text("\(Format.bytes(storage.freeCapacity)) free of \(Format.bytes(storage.totalCapacity))")
+                    .font(.body.monospacedDigit())
+                    .help(storage.reclaimableByMacOS > 0
+                          ? "Free space includes \(Format.bytes(storage.reclaimableByMacOS)) macOS can reclaim by itself, the same way System Settings counts it."
+                          : "")
+                SnapshotLine()
             } else {
                 Label(model.storageError ?? "Storage information is unavailable.",
                       systemImage: "exclamationmark.triangle")
@@ -956,21 +1531,13 @@ struct StoragePanel: View {
             }
         }
         .padding(16)
-        .frame(maxWidth: 560, alignment: .leading)
+        .frame(maxWidth: 480, alignment: .leading)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
         // Every appearance of this panel re-reads the system figures.
         .onAppear { model.refreshStorage() }
         .sheet(isPresented: $model.showingCoverage) {
             CoverageSheet().onAppear { model.refreshStorage() }
         }
-    }
-
-    private func figure(_ label: String, _ bytes: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(Format.bytes(bytes)).font(.callout.monospacedDigit())
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -982,7 +1549,7 @@ struct CoverageSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("What Sweep covers").font(.title2)
-                Text("These are the categories macOS shows in System Settings › Storage. Sweep works only inside your home folder and never estimates areas it cannot measure, so several rows below carry no number by design.")
+                Text("These are the categories macOS shows in System Settings › Storage. Cleaning removes files only from your home folder. A few places outside it are measured and shown, never removed. It does not estimate what it cannot measure, so several rows below carry no number.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1002,7 +1569,7 @@ struct CoverageSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if !entry.sweepCategories.isEmpty {
                         Text("Sweep looks at: " + entry.sweepCategories.map(\.title).joined(separator: ", "))
-                            .font(.caption)
+                            .font(.callout)
                             .foregroundStyle(.tertiary)
                     }
                 }
@@ -1025,7 +1592,7 @@ struct CoverageBadge: View {
 
     var body: some View {
         Text(label)
-            .font(.caption2.weight(.medium))
+            .font(.callout.weight(.medium))
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(color.opacity(0.15), in: Capsule())
             .foregroundStyle(color)

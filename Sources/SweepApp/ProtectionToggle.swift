@@ -40,7 +40,7 @@ struct ProtectionToggle: View {
                 // The state read-out carries the meaning, so the control is understandable
                 // without relying on colour alone.
                 Text(isOn ? "On" : "Off")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
                     .frame(width: 22, alignment: .leading)

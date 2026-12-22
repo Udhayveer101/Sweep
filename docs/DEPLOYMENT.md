@@ -2,6 +2,9 @@
 
 ## Local build
 
+Needs `brew install yara-x pkgconf`, and for a universal build `cargo-c` and the Rust target for
+the other processor (see `make-yara-universal.sh`). `SWEEP_NATIVE_ONLY=1` builds for this Mac only.
+
 ```bash
 ./make-app.sh release      # produces build/Sweep.app, ad-hoc signed
 ./make-dmg.sh              # produces build/Sweep-<version>.dmg and prints its SHA-256
@@ -9,51 +12,40 @@
 
 ## Signed release build
 
-One command, once the two prerequisites below exist:
+One command, once the certificate below exists:
 
 ```bash
-SWEEP_SIGN_ID="Developer ID Application: Your Name (TEAMID)" \
-SWEEP_NOTARY_PROFILE=sweep-notary \
-./make-release.sh
+SWEEP_SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./make-release.sh
 ```
 
-It builds, signs the app with Hardened Runtime and a secure timestamp, notarizes and staples it,
-builds the DMG *from the stapled app*, notarizes and staples the DMG as well, then verifies the
-result, including assessing a quarantined copy with `spctl`, which is the check that actually
-predicts what a downloader sees. The script fails rather than reporting success if any of it
-does not pass.
+It builds both architectures, signs the app with Hardened Runtime and a secure timestamp, builds
+and signs the DMG, and verifies the app. It then mounts the DMG, requires the app inside to carry a
+Developer ID Application signature of team `P66SB4MX92`, and writes `Sweep-<version>.dmg.sha256`
+last. It fails rather than reporting success if any of that does not pass, and it publishes
+nothing. The secure timestamp sends Apple's timestamp server a hash of the signature; the app
+itself is never sent to Apple.
 
-Both scripts read the identity from `SWEEP_SIGN_ID`; nothing about the signing account is
-written into the repository. With the variable unset the build is ad-hoc, so a fresh clone still
-produces a runnable app.
+Releases are **not notarized**, so macOS blocks the first open of a browser download until the user
+allows it (see [INSTALL.md](INSTALL.md)).
 
-### Prerequisite 1: the certificate
+The identity is read from `SWEEP_SIGN_ID`. With the variable unset, `make-app.sh` builds ad-hoc, so
+a fresh clone still produces a runnable app, and `make-release.sh` refuses to run. The team is
+written into `make-release.sh` and the updater (`UpdateChecker.releaseTeam`): a fork must change
+both.
 
-A **Developer ID Application** certificate and its private key in the login keychain. Confirm
-with `security find-identity -v -p codesigning`; the identity string it prints is what
-`SWEEP_SIGN_ID` should be set to. Note that an *Apple Development* certificate is not a
-substitute, because it cannot sign for distribution and notarization will reject it.
+### Prerequisite: the certificate
 
-### Prerequisite 2: notarization credentials
+A **Developer ID Application** certificate and its private key in the login keychain. Confirm with
+`security find-identity -v -p codesigning`; the identity string it prints is what `SWEEP_SIGN_ID`
+should be set to. An *Apple Development* certificate is not a substitute: the updater refuses it.
 
-Stored once in the keychain, so no secret ever appears in a script, a shell history, or the
-process table:
+## The one entitlement
 
-```bash
-xcrun notarytool store-credentials "sweep-notary" --apple-id <id> --team-id <team>
-# or, with an App Store Connect API key:
-xcrun notarytool store-credentials "sweep-notary" --key <AuthKey.p8> --key-id <id> --issuer <uuid>
-```
-
-Keep any `.p8` key outside this repository.
-
-### Why there is no entitlements file
-
-Sweep needs no Hardened Runtime exceptions. It has no JIT, allocates no unsigned executable
-memory, does no dyld interposing, and loads no third-party libraries. Its access to user files
-is governed by TCC, which is not an entitlement, and the sandbox file entitlements apply only to
-sandboxed apps, and Sweep is not one. An entitlements plist would grant nothing and would have
-to be read to establish that.
+`Resources/Sweep.entitlements` holds `com.apple.security.cs.allow-unsigned-executable-memory`.
+The bundled YARA-X library compiles rule conditions at scan time, and without it the Hardened Runtime
+kills the app; `allow-jit` alone is not enough. `make-release.sh` runs a rule with the signed app's own
+library and entitlements, because the tests run without the Hardened Runtime. File
+access is governed by TCC, not entitlements, and Sweep is not sandboxed.
 
 The bundle identifier is `com.sweep.app` and the signature is applied with a fixed identifier so
 the identity stays stable between local rebuilds.
@@ -62,30 +54,27 @@ the identity stays stable between local rebuilds.
 
 One source of truth: `CFBundleShortVersionString` (marketing) and `CFBundleVersion` (build) in
 `Resources/Info.plist`. `make-dmg.sh` reads the marketing version out of the built bundle, so
-the artifact name follows automatically, as in `Sweep-1.1.0.dmg`. The Git tag is `v` plus the same
-marketing version (`v1.0.1` for the 1.0.1 release), and the GitHub release is named `Sweep 1.0.1`.
-Bump the plist, rebuild, tag; nothing else carries a version number.
+the artifact name follows automatically, as `Sweep-<version>.dmg`. The Git tag is `v` plus the same
+marketing version, and the GitHub release is named `Sweep <version>`. Bump the plist, rebuild, tag.
+CI fails if `README.md` or `docs/` name a different DMG version or state a test count.
+
+The in-app updater reads this repository's release list, so a release must have:
+
+- a tag that is exactly `v` plus `CFBundleShortVersionString`, or installs will report the update as failed;
+- both `Sweep-<version>.dmg` and `Sweep-<version>.dmg.sha256` (both written by `make-release.sh`), or the release is ignored;
+- a public repository. The feed is read without credentials.
 
 ## Signing status
 
-**Resolved at 1.0.1.** Releases are signed with `Developer ID Application: Udhayveer Singh
-(P66SB4MX92)` and notarized by Apple. Both the app and the DMG carry stapled tickets, so they
-validate offline.
+Releases are signed with `Developer ID Application: Udhayveer Singh (P66SB4MX92)`. From 1.2.0 they
+are not notarized.
 
-Recorded because the difference is measurable rather than cosmetic. The same test, run on both
-releases, with the quarantine attribute applied, then `spctl -a -t exec`:
+History: 1.0 was ad-hoc signed and Gatekeeper rejected it. 1.0.1 and 1.1.0 were Developer ID signed
+and notarized, with stapled tickets.
 
-| Release | Signature | Result |
-|---|---|---|
-| 1.0 | ad-hoc | `rejected` |
-| 1.0.1 | Developer ID + notarized | `accepted`, `source=Notarized Developer ID` |
-
-Notarization of the app took roughly 25 minutes in Apple's queue; the DMG took under a minute.
-The queue is the whole cost, and it varies, so budget for it rather than assuming the first
-timing repeats.
-
-Certificate expiry: **1 Feb 2027**. Builds already notarized keep validating past that date
-because the signature carries a secure timestamp; signing *new* builds requires renewal.
+Certificate expiry: **1 Feb 2027**. Signatures with a secure timestamp keep verifying after that
+date; signing *new* builds requires a renewed certificate. The updater pins the team, not one
+certificate, so a renewal under the same team is accepted.
 
 ### App Store distribution: not viable as designed, by choice
 The App Sandbox would prevent Sweep from reading `~/Library/Caches` and `~/Library/Application
@@ -102,27 +91,24 @@ still expect the re-prompting.
 
 ## Known limitations
 
-- Scans cover the home folder only. System-level caches are out of scope by design.
-- A cleanup interrupted by a crash is recoverable from the Trash but is not written to the
-  history log (see `docs/SECURITY.md`).
-- Hardlinked files may cause the freed-space figure to overstate the real saving.
+- Cleaning is limited to the home folder. A few system locations are read and shown only, and
+  system-level caches are out of scope by design.
 - Scheduled and background cleaning are not implemented. The research flagged this as
   experimental and trust-risky; it is deliberately omitted rather than half-built.
 
 ## Verification before release
 
 ```bash
-swift test                                   # 83 tests across 13 suites
+swift test
 SWEEP_PERF=1 swift test --filter Performance # timings on the target machine
-./make-app.sh release && ./make-dmg.sh
+SWEEP_SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./make-release.sh
 ```
 
-Then install the artifact the way a user would, rather than testing the development build:
+Then check that the updater accepts the image you are about to publish:
 
 ```bash
-hdiutil attach build/Sweep-1.0.1.dmg -nobrowse
-cp -R /Volumes/Sweep/Sweep.app /Applications/
-hdiutil detach /Volumes/Sweep
-codesign --verify --deep --strict /Applications/Sweep.app
-open /Applications/Sweep.app
+SWEEP_DMG="$(ls -t build/Sweep-*.dmg | head -1)" swift test --filter testStagesARealRelease
 ```
+
+Last, install it the way a user would: upload it somewhere private, download it in a browser, and
+follow [INSTALL.md](INSTALL.md), including the **Open Anyway** step.

@@ -35,6 +35,10 @@ public actor ScanOrchestrator {
         defer { state = .idle }
 
         let started = Date()
+        // One catalog for every scanner, built here so it never runs on the main actor.
+        var context = context
+        if let catalog = context.catalog { context.installed = catalog(context.home) }
+        let ready = context
         var results: [SweepCategory: CategoryResult] = [:]
         let scanners = self.scanners
         let limit = maxConcurrent
@@ -44,7 +48,7 @@ public actor ScanOrchestrator {
             func addTask(_ scanner: any CleanupScanner) {
                 group.addTask {
                     onEvent(.started(scanner.category))
-                    let result = await scanner.scan(context)
+                    let result = await scanner.scan(ready)
                     onEvent(.finished(result))
                     return result
                 }
@@ -71,28 +75,86 @@ public actor ScanOrchestrator {
                           cancelled: cancelled, limitedByPermissions: limited)
     }
 
-    /// Guarantees that no path, and no path nested inside another reported path, is offered twice.
+    /// Guarantees that no path, and no path nested inside another reported path, is offered twice,
+    /// whichever scanner found the folder and whichever found what is inside it.
     ///
-    /// Two scanners claiming the same bytes would inflate the totals and, worse, queue the same
-    /// item for deletion twice, so the second attempt would fail with a confusing "already gone".
-    /// Scanner declaration order decides the winner.
+    /// Removing a folder removes its contents, so the folder takes the strictest verdict of
+    /// everything it takes in. The same path reported twice goes to the first scanner, with its
+    /// own verdict: "large file" asking for review says nothing against the installer it also is.
     static func deduplicate(_ categories: [CategoryResult]) -> [CategoryResult] {
-        var claimed: [String] = []
+        let paths = Set(categories.flatMap { $0.items.map(\.path) })
+        // Walking up whole components keeps `/a/b-x` apart from `/a/b`, without comparing pairs.
+        func outermost(above path: String) -> String? {
+            var current = path as NSString
+            var found: String?
+            while current.length > 1 {
+                current = current.deletingLastPathComponent as NSString
+                if paths.contains(current as String) { found = current as String }
+            }
+            return found
+        }
+
+        var inside: [String: (risk: Risk, reason: Rationale)] = [:]
+        for item in categories.flatMap(\.items) {
+            guard let parent = outermost(above: item.path) else { continue }
+            // What is never pre-ticked on its own must not be ticked as part of a folder.
+            let risk = item.category.mayBePreselected ? item.risk : max(item.risk, .review)
+            if let held = inside[parent], held.risk >= risk { continue }
+            inside[parent] = (risk, Rationale(rule: "Holds something to check",
+                                              detail: "\(item.displayName): \(item.rationale.first?.detail ?? "")"))
+        }
+
+        var seen = Set<String>()
         return categories.map { category in
             var c = category
-            c.items = c.items.filter { item in
-                if claimed.contains(where: { item.path == $0 || FS.isDescendant(item.path, of: $0) }) {
-                    return false
+            var withheld: [Item] = []
+            let kept: [Item] = category.items.compactMap { item in
+                guard outermost(above: item.path) == nil, seen.insert(item.path).inserted else { return nil }
+                guard let held = inside[item.path], held.risk > item.risk else { return item }
+                if held.risk == .protected {
+                    withheld.append(item)
+                    return nil
                 }
-                claimed.append(item.path)
-                return true
+                return item.with(risk: held.risk, rationale: [held.reason] + item.rationale, autoSelected: false)
             }
+            c.items = kept
+            c.hiddenCount += withheld.count
+            c.hiddenBytes += withheld.reduce(0) { $0 + $1.bytes }
+            c.leftOut += withheld.map { LeftOut(path: $0.path, bytes: $0.bytes, reason: .containsProtected) }
             return c
         }
     }
 }
 
-/// Decides what arrives pre-selected. The only rule is: `.safe` and nothing else.
+/// What the finished scanners have found so far, for the scanning screen.
+public struct ScanProgress: Sendable {
+    private var results: [CategoryResult] = []
+    private var shown: [CategoryResult] = []
+
+    public init() {}
+
+    public mutating func add(_ result: CategoryResult) {
+        results.append(result)
+        // In the scanners' order, as the report does it, so a folder found twice is listed
+        // where it will end up.
+        let order = defaultScanners.map(\.category)
+        results.sort { order.firstIndex(of: $0.category) ?? order.count < order.firstIndex(of: $1.category) ?? order.count }
+        shown = RecommendationEngine().apply(to: ScanOrchestrator.deduplicate(results))
+        totalBytes = shown.reduce(0) { $0 + $1.totalBytes }
+    }
+
+    /// What a finished category holds so far. It can still change: the overlap check needs every
+    /// category, so this is only for looking at.
+    public func result(for category: SweepCategory) -> CategoryResult? {
+        shown.first { $0.category == category }
+    }
+
+    /// Counted the way the report counts it, so a folder found twice is not added twice. Kept,
+    /// not computed on each redraw.
+    public private(set) var totalBytes: Int64 = 0
+}
+
+/// Decides what arrives pre-selected: `.safe`, in a category that may be pre-selected.
 ///
 /// Deliberately free of any urgency or persuasion logic. Findings are reported as found;
 /// the engine never inflates a total or nudges toward a larger selection.
@@ -104,7 +166,7 @@ public struct RecommendationEngine: Sendable {
         categories.map { category in
             var c = category
             c.items = c.items.map { item in
-                item.with(risk: item.risk, rationale: item.rationale, autoSelected: item.risk == .safe)
+                item.with(risk: item.risk, rationale: item.rationale, autoSelected: item.risk == .safe && item.category.mayBePreselected)
             }
             c.items.sort { $0.risk == $1.risk ? $0.bytes > $1.bytes : $0.risk < $1.risk }
             return c
@@ -119,9 +181,12 @@ public struct RecommendationEngine: Sendable {
         let selected = category.items.filter(\.autoSelected)
         if category.wasBlocked && category.items.isEmpty { return "Could not be read. It needs permission." }
         if category.items.isEmpty { return "Nothing found." }
+        let count = category.removableCount
+        let shownOnly = category.shownOnlyNote.map { " \($0)." } ?? ""
+        if count == 0 { return "Nothing Sweep can clean." + shownOnly }
         if selected.isEmpty {
-            return "\(category.items.count) item(s), \(Format.bytes(category.totalBytes)). None selected. Review them yourself."
+            return "\(count) item(s), \(Format.bytes(category.totalBytes)). None selected. Review them yourself." + shownOnly
         }
-        return "\(selected.count) of \(category.items.count) item(s) selected, \(Format.bytes(category.selectedBytes)) of \(Format.bytes(category.totalBytes))."
+        return "\(selected.count) of \(count) item(s) selected, \(Format.bytes(category.selectedBytes)) of \(Format.bytes(category.totalBytes))." + shownOnly
     }
 }

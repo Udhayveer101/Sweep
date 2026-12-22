@@ -44,7 +44,7 @@ public struct UsageEvidence: Sendable, Codable, Hashable {
     public var created: Date?
     /// POSIX atime. Displayed, never trusted. See the type doc.
     public var accessed: Date?
-    /// `kMDItemDateAdded`. When the item arrived in its folder (e.g. when it was downloaded).
+    /// `addedToDirectoryDate`. When the item arrived in its folder (e.g. when it was downloaded).
     public var added: Date?
     /// The owning application is running right now.
     public var isRunning: Bool
@@ -74,6 +74,12 @@ public struct UsageEvidence: Sendable, Codable, Hashable {
         return Int(now.timeIntervalSince(lastUsed) / 86_400)
     }
 
+    /// Days since the item arrived in its folder, which for a Trash item is when it was trashed.
+    public func daysSinceAdded(now: Date = Date()) -> Int? {
+        guard let added else { return nil }
+        return Int(now.timeIntervalSince(added) / 86_400)
+    }
+
     public func daysSinceModified(now: Date = Date()) -> Int {
         Int(now.timeIntervalSince(modified) / 86_400)
     }
@@ -86,7 +92,9 @@ public struct UsageEvidence: Sendable, Codable, Hashable {
     /// - `.low`. Write time only, on data a write time does not describe well.
     /// - `.none`. Spotlight unavailable and nothing else to go on.
     public func confidence(for category: SweepCategory) -> Confidence {
-        if isRunning || lastUsed != nil { return .high }
+        // An open date without Spotlight can only make an item less safe (see `classify`), never
+        // prove enough to select it.
+        if isRunning || (lastUsed != nil && !metadataUnavailable) { return .high }
         switch category.evidenceModel {
         case .appManagedWrites:
             // Nobody "opens" a cache folder, so no use record is expected. The write time is
@@ -169,6 +177,16 @@ extension SweepCategory {
         }
     }
 
+    /// False for categories whose items never arrive ticked, whatever their risk. Exhaustive on
+    /// purpose: a new category has to choose.
+    public var mayBePreselected: Bool {
+        switch self {
+        case .trash: false
+        case .userCaches, .userLogs, .developerJunk, .staleInstallers, .appLeftovers,
+             .largeOldFiles, .screenRecordings: true
+        }
+    }
+
     /// True when modification time is a sound proxy for "still in use".
     public var writeTimeIsMeaningful: Bool { evidenceModel == .appManagedWrites }
 }
@@ -176,7 +194,35 @@ extension SweepCategory {
 /// Reads macOS metadata for a path. Kept behind one type so it can be swapped in tests and so
 /// every Spotlight assumption lives in one auditable place.
 public struct MetadataReader: Sendable {
-    public init() {}
+    /// Spotlight's attributes for a path, keyed by attribute name. Nil when there is no item.
+    private let spotlight: @Sendable (String) -> [String: Any]?
+
+    public init(spotlight: @escaping @Sendable (String) -> [String: Any]? = MetadataReader.spotlightAttributes) {
+        self.spotlight = spotlight
+    }
+
+    /// Only what the item lists as its own. Asked for by name, macOS works out a content type and
+    /// a last-used date on the spot, even for a path it never indexed.
+    public static func spotlightAttributes(of path: String) -> [String: Any]? {
+        guard let item = MDItemCreate(nil, path as CFString),
+              let names = MDItemCopyAttributeNames(item) else { return nil }
+        return MDItemCopyAttributes(item, names) as? [String: Any]
+    }
+
+    /// True when Spotlight recorded that macOS itself captured this, whatever language named it.
+    func isScreenCapture(_ path: String) -> Bool {
+        spotlight(path)?["kMDItemIsScreenCapture"] as? Bool == true
+    }
+
+    /// `com.apple.lastuseddate#PS`: seconds then nanoseconds, two little-endian 64-bit integers.
+    static func lastUsedAttribute(of path: String) -> Date? {
+        guard let data = FS.attribute("com.apple.lastuseddate#PS", of: path), data.count == 16 else { return nil }
+        let words = data.withUnsafeBytes { raw in
+            (0..<2).map { Int64(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 8, as: Int64.self)) }
+        }
+        guard words[0] > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(words[0]) + Double(words[1]) / 1e9)
+    }
 
     /// Collects every usage signal macOS exposes for a path.
     ///
@@ -189,25 +235,22 @@ public struct MetadataReader: Sendable {
                                          .contentAccessDateKey, .addedToDirectoryDateKey]
         let values = try? url.resourceValues(forKeys: keys)
 
-        var lastUsed: Date?
-        var useCount: Int?
-        var added = values?.addedToDirectoryDate
-        var unavailable = true
-        if let item = MDItemCreate(nil, path as CFString) {
-            unavailable = false
-            lastUsed = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
-            useCount = MDItemCopyAttribute(item, "kMDItemUseCount" as CFString) as? Int
-            if added == nil { added = MDItemCopyAttribute(item, "kMDItemDateAdded" as CFString) as? Date }
-        }
+        // For a path it never indexed, Spotlight still answers, listing `kMDItemFS*` attributes
+        // only, and will make up a last-used date from the write time. A content type in the list
+        // proves a real record.
+        let attributes = spotlight(path)
+        let indexed = attributes?["kMDItemContentType"] != nil
+        let lastUsed = [Self.lastUsedAttribute(of: path),
+                        indexed ? attributes?["kMDItemLastUsedDate"] as? Date : nil].compactMap { $0 }.max()
 
         return UsageEvidence(
             lastUsed: lastUsed,
-            useCount: useCount,
+            useCount: indexed ? attributes?["kMDItemUseCount"] as? Int : nil,
             modified: treeModified ?? values?.contentModificationDate ?? Date.distantPast,
             created: values?.creationDate,
             accessed: values?.contentAccessDate,
-            added: added,
+            added: values?.addedToDirectoryDate,
             isRunning: isRunning,
-            metadataUnavailable: unavailable)
+            metadataUnavailable: !indexed)
     }
 }

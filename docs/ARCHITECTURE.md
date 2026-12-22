@@ -59,7 +59,7 @@ used safely: a rule match on validly-signed, non-revoked code is demoted rather 
 
 | Type | Responsibility |
 |---|---|
-| `SweepCore` | All logic. Foundation only, with no AppKit and no SwiftUI, so it is testable headlessly. |
+| `SweepCore` | All logic. No AppKit and no SwiftUI, so it is testable headlessly. |
 | `SweepApp` | SwiftUI layer. Owns AppKit concerns: running-app snapshots, Finder reveal, panels. |
 | `FS` | Filesystem primitives. Every traversal is bounded and refuses symlinks. |
 | `SafetyEngine` | Eligibility (hard gate) and classification (risk tier + rationale). |
@@ -79,6 +79,9 @@ used safely: a rule match on validly-signed, non-revoked code is demoted rather 
 | `DefinitionsUpdater` | HTTPS-only definition fetch, verified atomic swap, rollback. |
 | `YaraEngine` | YARA-X binding; reads Apple's live XProtect rules in place. |
 | `XProtectStatus` | Surfaces what macOS's own protection is doing. |
+| `CleanupJournal` | Write-ahead record of each move, so a crash cannot lose where something went. |
+| `Integrity` | Signs and checks the files Sweep later trusts. |
+| `UpdateChecker` | Finds, verifies and installs a newer release, with rollback. |
 
 ## Decisions and why
 
@@ -100,9 +103,10 @@ in the project, and it is a deliberate trade: Sweep cannot clean `/Library` or s
 That is the correct trade for a tool whose main risk is deleting the wrong thing.
 
 ### Safety is one shared layer, not per-scanner logic
-Scanners produce candidates; they do not decide what may be deleted. `SafetyEngine.eligibility`
-is called at scan time *and* again immediately before every deletion. A scanner cannot bypass
-it, and the executor refuses anything it has not personally re-checked.
+Scanners produce candidates; they do not decide what may be deleted. `SafetyEngine` decides at
+scan time, and immediately before every removal the executor applies the path rules again and walks
+the whole item itself. A scanner cannot bypass it, and the executor refuses anything it has not
+personally re-checked.
 
 ### A two-tier protection list
 An immutable tier ships with the app (keychains, iCloud Drive, Mail, Messages, Safari, iOS
@@ -149,8 +153,8 @@ twice. `LeftoverScanner` does not claim `~/Library/Caches` (the cache scanner ow
 orchestrator additionally drops any item nested inside an already-claimed path.
 
 ### Verification, not optimism
-The executor re-checks that each path is gone after removing it. The reported "freed" figure is
-the sum of verified removals only. A call that returns success but leaves the file in place is
+The executor re-checks that each path is gone after removing it. The reported figures sum verified
+removals only, and what went to the Trash is reported as moved rather than freed. A call that returns success but leaves the file in place is
 reported as a failure, because that is what it is.
 
 ## Concurrency model

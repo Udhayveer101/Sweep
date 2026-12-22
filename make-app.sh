@@ -12,9 +12,14 @@ cd "$(dirname "$0")"
 
 # Universal (arm64 + x86_64) so the same bundle runs on Apple Silicon and Intel Macs. The
 # YARA-X dylib has to be universal too, hence the helper and the pkg-config override.
-./make-yara-universal.sh
-export PKG_CONFIG_PATH="$PWD/build/yara-universal/lib/pkgconfig"
-ARCHS=(--arch arm64 --arch x86_64)
+# SWEEP_NATIVE_ONLY=1 skips that for CI and quick local builds; never use it for a release.
+if [ "${SWEEP_NATIVE_ONLY:-}" = "1" ]; then
+    ARCHS=(--arch "$(uname -m)")
+else
+    ./make-yara-universal.sh
+    export PKG_CONFIG_PATH="$PWD/build/yara-universal/lib/pkgconfig"
+    ARCHS=(--arch arm64 --arch x86_64)
+fi
 
 swift build -c "$CONFIG" "${ARCHS[@]}"
 # Regenerate the icon from SweepMark so the shipped asset can never drift from the source.
@@ -52,13 +57,13 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/Mac
 # Signing identity comes from the environment, never from the file, so a public build script
 # carries no account details and an unconfigured checkout still produces a runnable app.
 #
-# SWEEP_SIGN_ID unset  -> ad-hoc: runs locally, keeps a stable bundle identity, but Gatekeeper
-#                         rejects it once downloaded.
-# SWEEP_SIGN_ID set    -> Developer ID, with Hardened Runtime and a secure timestamp, both of
-#                         which notarization refuses builds without.
+# SWEEP_SIGN_ID unset  -> ad-hoc: runs locally, keeps a stable bundle identity, but no update
+#                         check accepts it.
+# SWEEP_SIGN_ID set    -> Developer ID, with Hardened Runtime and a secure timestamp, so the
+#                         signature still verifies after the certificate expires.
 #
 # One entitlement is required: YARA-X runs rule conditions through wasmtime, which JITs.
-# Without com.apple.security.cs.allow-jit the Hardened Runtime kills the app the moment a
+# Without com.apple.security.cs.allow-unsigned-executable-memory the Hardened Runtime kills the app the moment a
 # scan evaluates a rule (EXC_BAD_ACCESS / CODESIGNING Invalid Page). The bundled YARA-X
 # dylib is re-signed with the same identity, so library validation needs no exception, and
 # file access is governed by TCC, not entitlements — Sweep is not sandboxed (see
