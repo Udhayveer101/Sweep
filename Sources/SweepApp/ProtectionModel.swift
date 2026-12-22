@@ -121,10 +121,8 @@ final class ProtectionModel {
 
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
-            if !baselineStore.exists {
-                let hashes = Set(result.findings.compactMap(\.cdhash))
-                baselineStore.establish(cdhashes: hashes)
-            }
+            baselineStore.establishIfNeeded(from: result,
+                                            rulesLoaded: engine.isLoaded && engine.failedSets.isEmpty)
         } catch is MalwareScanner.AlreadyScanning {
             errorMessage = "A protection scan is already running."
             phase = nil
