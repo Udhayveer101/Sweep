@@ -243,3 +243,106 @@ struct RunningProgramTests {
         #expect(own?.uid == getuid())
     }
 }
+
+private let marker = "SWEEP-TEST-MARKER"
+
+/// A one-rule set that matches the marker above.
+private func ruleSet(_ f: Fixture, _ name: String, source: String? = nil) throws -> YaraEngine.RuleSet {
+    let path = f.dir("rules") + "/\(name).yar"
+    let rule = source ?? "rule Test_Marker { strings: $a = \"\(marker)\" condition: $a }"
+    try rule.write(toFile: path, atomically: true, encoding: .utf8)
+    return YaraEngine.RuleSet(name: name, path: path, licence: "test")
+}
+
+private func marked(_ f: Fixture, _ relative: String) throws -> String {
+    f.dir((relative as NSString).deletingLastPathComponent)
+    let path = f.root + "/" + relative
+    try "#!/bin/sh\n# \(marker)\n".write(toFile: path, atomically: true, encoding: .utf8)
+    return path
+}
+
+@Suite("Content rules")
+struct ContentRuleTests {
+
+    @Test("One bad rule file leaves the others working, and matches name their set")
+    func separateCompilers() throws {
+        let f = Fixture("detect-yara-sets")
+        let engine = YaraEngine(ruleSets: [try ruleSet(f, "Bad", source: "rule {"), try ruleSet(f, "Good"),
+                                           try ruleSet(f, "Also")])
+        #expect(engine.failedSets.map(\.name) == ["Bad"])
+        #expect(engine.loadedSets == ["Good", "Also"])
+        let scan = engine.scan(path: try marked(f, "x/a.sh"))
+        #expect(scan.complete)
+        #expect(Set(scan.matches.map(\.ruleSet)) == ["Good", "Also"])
+        #expect(engine.scan(path: try marked(f, "x/b.sh"), only: ["Also"]).matches.map(\.ruleSet) == ["Also"])
+    }
+
+    @Test("A bundle is read through its executables, helpers and applet scripts")
+    func bundles() throws {
+        let f = Fixture("detect-yara-app")
+        _ = try marked(f, "App.app/Contents/Library/LoginItems/H.app/Contents/MacOS/H")
+        let engine = YaraEngine(ruleSets: [try ruleSet(f, "Good")])
+        #expect(engine.scan(path: f.root + "/App.app").matches.count == 1)
+
+        _ = try marked(f, "Applet.app/Contents/Resources/Scripts/main.scpt")
+        #expect(engine.scan(path: f.root + "/Applet.app").matches.count == 1)
+
+        // Nothing to read is not the same as nothing found.
+        f.dir("Empty.app/Contents")
+        #expect(!engine.scan(path: f.root + "/Empty.app").complete)
+    }
+
+    @Test("A file over the size cap could not be checked")
+    func sizeCap() async throws {
+        let f = Fixture("detect-yara-cap")
+        let file = try marked(f, "tools/a.sh")
+        let engine = YaraEngine(ruleSets: [try ruleSet(f, "Good")], maxFileBytes: 4)
+        #expect(!engine.scan(path: file).complete)
+
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root + "/tools"], yara: engine, scanSystemDomains: false))
+        #expect(report.coverage.unchecked == [file])
+        #expect(report.coverage.artifactsTrusted == 0)
+        #expect(!report.isTrulyClean)
+        #expect(report.cleanCDHashes?.isEmpty == true)
+    }
+
+    @Test("Apple's rules accuse signed and baseline-trusted code; other rules do not")
+    func appleBeatsTrust() async throws {
+        let f = Fixture("detect-yara-trust")
+        _ = try marked(f, "apps/Signed.app/Contents/MacOS/Signed")
+        func scan(_ set: String, status: CodeSignature.Status, cdhash: String = "c") async throws -> [Finding] {
+            let engine = YaraEngine(ruleSets: [try ruleSet(f, set)])
+            return try await MalwareScanner().scan(context: ProtectionContext(
+                home: f.root, roots: [f.root + "/apps"],
+                baseline: TrustBaseline(knownCDHashes: ["c"], established: .now),
+                yara: engine, scanSystemDomains: false,
+                signature: { _ in fakeSignature(status, cdhash: cdhash) })).threats
+        }
+        for status in [CodeSignature.Status.developerID, .notarized, .adHoc] {
+            let apple = try await scan("XProtect", status: status)
+            #expect(apple.count == 1)
+            #expect(apple.allSatisfy { !$0.autoSelected })
+            #expect(try await scan("Third", status: status).isEmpty)
+        }
+        #expect(try await scan("Third", status: .unsigned, cdhash: "new").count == 1)
+    }
+
+    @Test("Quarantine offers nothing back when the re-check could not finish")
+    func recheck() async throws {
+        let f = Fixture("detect-yara-recheck")
+        let file = try marked(f, "tools/a.sh")
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 })
+        let finding = Finding(path: file, displayName: "a.sh", bytes: 8, threat: .knownMalware,
+                              confidence: .medium,
+                              signals: [Signal(kind: .contentRuleMatch, detail: "", name: "Test_Marker", source: "Good")],
+                              sha256: SHA256Digest.hex(ofFileAt: file))
+        #expect(await store.quarantine(finding).status == .quarantined)
+        let withdrawn = try ruleSet(f, "Other", source: "rule Nothing { condition: false }")
+        let capped = YaraEngine(ruleSets: [withdrawn], maxFileBytes: 4)
+        #expect(await store.recheck(with: DefinitionsStore(), engine: capped).isEmpty)
+        let broken = YaraEngine(ruleSets: [withdrawn, try ruleSet(f, "Bad", source: "rule {")])
+        #expect(await store.recheck(with: DefinitionsStore(), engine: broken).isEmpty)
+        #expect(await store.recheck(with: DefinitionsStore(), engine: YaraEngine(ruleSets: [withdrawn])).count == 1)
+    }
+}
