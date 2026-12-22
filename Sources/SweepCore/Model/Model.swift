@@ -214,6 +214,8 @@ public struct SkipRecord: Sendable, Codable, Hashable, Error {
         case symlink
         case depthLimit
         case budgetExceeded
+        /// Stored in iCloud or another provider only. Reading it would download it.
+        case cloudOnly
     }
     public let path: String
     public let reason: Reason

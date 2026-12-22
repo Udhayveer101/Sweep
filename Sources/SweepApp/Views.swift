@@ -432,6 +432,7 @@ struct SkipSummary: View {
         case .symlink: "is a link"
         case .depthLimit: "nested too deeply"
         case .budgetExceeded: "too many files to measure fully"
+        case .cloudOnly: "in iCloud only, not downloaded"
         }
     }
 }
