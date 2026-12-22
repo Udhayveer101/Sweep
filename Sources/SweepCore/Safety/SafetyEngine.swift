@@ -317,6 +317,16 @@ public struct SafetyEngine: Sendable {
         return running ? .inUse : nil
     }
 
+    /// May the uninstaller move this file of an app it has claimed? Opens two things `eligibility`
+    /// keeps shut: a preference file named exactly after one of the app's identifiers, and a folder
+    /// among the browser and editor profiles. Only the uninstaller's own claims may be passed.
+    func uninstallDataRefusal(of rawPath: String, ownIDs: Set<String>, runningApps: RunningApps) -> Refusal? {
+        let path = FS.lexical(rawPath)
+        let preference = ownIDs.contains { path.lowercased() == "\(home)/Library/Preferences/\($0).plist".lowercased() }
+        return pathRefusal(of: path, runningApps: runningApps, lifting: preference ? "Library/Preferences" : nil,
+                           liftingProfiles: FS.isDescendant(path, of: home + "/Library/Application Support"))
+    }
+
     /// True for iCloud Drive's own Trash, which is shown read-only. Deleting from it would remove
     /// items on every device with no Put Back.
     public func isCloudTrash(_ path: String) -> Bool {
@@ -430,7 +440,7 @@ public struct SafetyEngine: Sendable {
     /// Everything that can be decided without opening a folder. `lifting` is for the narrow
     /// exceptions, which each set aside exactly one protected entry.
     func pathRefusal(of rawPath: String, runningApps: RunningApps = .none, lifting: String? = nil,
-                     checkingCloud: Bool = true) -> Refusal? {
+                     checkingCloud: Bool = true, liftingProfiles: Bool = false) -> Refusal? {
         // Check for symlinks on the *lexical* path first. `FS.normalize` resolves symlinks away,
         // which would silently turn "a link inside my home" into whatever it points at: and a
         // link pointing back inside the home folder would then look perfectly ordinary.
@@ -461,7 +471,7 @@ public struct SafetyEngine: Sendable {
         if dropboxFolders == nil, let top = components.first, top != "library", !top.hasPrefix(".") {
             return .dropboxUnreadable
         }
-        let profiles = Self.profilePaths.map { $0.lowercased() }
+        let profiles = liftingProfiles ? [] : Self.profilePaths.map { $0.lowercased() }
         if profiles.contains(where: { relative == $0 || FS.isDescendant(relative, of: $0) }), !isProfileCache(path) {
             return .protectedLocation
         }

@@ -12,6 +12,10 @@ public struct CleanupExecutor: Sendable {
     var processes: @Sendable () -> ProcessSnapshot = { ProcessSnapshot(processes: []) }
     /// Test hook: runs after every check has passed, just before the last look at the item.
     var beforeMove: @Sendable (String) throws -> Void = { _ in }
+    /// Replaces the path check for the uninstaller's narrow exceptions.
+    var gate: (@Sendable (Item, RunningApps) -> SafetyEngine.Refusal?)?
+    /// The uninstaller's first item is the app: nothing else goes unless it did.
+    var firstDecides = false
     /// Whether deleting a path would delete it from the user's other devices too.
     var isSynced: @Sendable (String) -> Bool = {
         // A state that cannot be read counts as synced: this guards the only permanent delete.
@@ -66,7 +70,9 @@ public struct CleanupExecutor: Sendable {
     /// This is the TOCTOU gate: the scan's verdict is treated as a proposal, never as permission.
     func revalidate(_ item: Item, runningApps: RunningApps) -> Check {
         // Not `eligibility`: it walks the folder too, and the walk below refuses all it would.
-        if let refusal = safety.pathRefusal(of: item.path, runningApps: runningApps) {
+        let refused = if let gate { gate(item, runningApps) }
+            else { safety.pathRefusal(of: item.path, runningApps: runningApps) }
+        if let refusal = refused {
             return .blocked(refusal.rawValue,
                             inUseBy: refusal == .inUse ? Self.runningBundle(item, runningApps) : nil)
         }
@@ -144,6 +150,12 @@ public struct CleanupExecutor: Sendable {
             if Task.isCancelled { cancelled = true; break }
             onEvent(.progress(completed: index, total: items.count, current: item.displayName))
 
+            if firstDecides, index > 0, outcomes.first?.status != .trashed {
+                outcomes.append(ItemOutcome(
+                    path: item.path, displayName: item.displayName, category: item.category,
+                    bytes: item.bytes, status: .skipped, reason: "The app was not moved, so its files stayed."))
+                continue
+            }
             if item.displayOnly == true {
                 outcomes.append(ItemOutcome(
                     path: item.path, displayName: item.displayName, category: item.category,
