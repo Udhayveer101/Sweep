@@ -63,7 +63,7 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/Mac
 #                         signature still verifies after the certificate expires.
 #
 # One entitlement is required: YARA-X runs rule conditions through wasmtime, which JITs.
-# Without com.apple.security.cs.allow-jit the Hardened Runtime kills the app the moment a
+# Without com.apple.security.cs.allow-unsigned-executable-memory the Hardened Runtime kills the app the moment a
 # scan evaluates a rule (EXC_BAD_ACCESS / CODESIGNING Invalid Page). The bundled YARA-X
 # dylib is re-signed with the same identity, so library validation needs no exception, and
 # file access is governed by TCC, not entitlements — Sweep is not sandboxed (see

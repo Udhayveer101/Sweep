@@ -43,6 +43,27 @@ MOUNT="$(mktemp -d)"
 trap 'hdiutil detach -quiet "$MOUNT" 2>/dev/null || true' EXIT
 hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG" >/dev/null
 codesign --verify --deep --strict -R="identifier \"com.sweep.app\" and $CERT" "$MOUNT/Sweep.app"
+
+# Tests run without the Hardened Runtime, so only this shows that a scan does not crash the signed
+# app: one rule, run with the app's own YARA library and entitlements.
+PROBE="$(mktemp -d)"
+cp "$MOUNT/Sweep.app/Contents/Frameworks/libyara_x_capi.1.dylib" "$PROBE/"
+codesign -d --entitlements - --xml "$MOUNT/Sweep.app" > "$PROBE/app.entitlements" 2>/dev/null
+clang -x c - -x none -Ibuild/yara-universal/include "$PROBE/libyara_x_capi.1.dylib" \
+    -Wl,-rpath,@executable_path -o "$PROBE/probe" <<'C'
+#include <yara_x.h>
+int main(void) {
+    struct YRX_RULES *rules = 0;
+    struct YRX_SCANNER *scanner = 0;
+    const char *rule = "rule probe { strings: $a = \"sweep\" condition: #a == 1 and filesize < 1KB }";
+    return yrx_compile(rule, &rules) || yrx_scanner_create(rules, &scanner)
+        || yrx_scanner_scan(scanner, (const unsigned char *)"sweep", 5);
+}
+C
+codesign --force --options runtime --timestamp=none --entitlements "$PROBE/app.entitlements" \
+    --sign "$SWEEP_SIGN_ID" "$PROBE/probe"
+"$PROBE/probe" || { echo "error: a YARA rule crashes or fails in the signed app" >&2; exit 1; }
+rm -rf "$PROBE"
 hdiutil detach -quiet "$MOUNT"
 trap - EXIT
 

@@ -4,8 +4,9 @@
 <dict>
     <!-- YARA-X compiles rule conditions to WebAssembly and runs them through wasmtime,
          which JIT-compiles to native code at scan time. Without this, the Hardened Runtime
-         kills the process with CODESIGNING / Invalid Page the first time a rule evaluates. -->
-    <key>com.apple.security.cs.allow-jit</key>
+         kills the process with CODESIGNING / Invalid Page the first time a rule evaluates.
+         `allow-jit` is not enough: it covers MAP_JIT memory only, which wasmtime does not use. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
     <true/>
 </dict>
 </plist>

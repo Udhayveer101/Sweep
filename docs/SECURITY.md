@@ -96,8 +96,9 @@ definitions age and unreadable locations alongside it rather than saying "you ar
 
 Least privilege throughout:
 
-- One Hardened Runtime exception, `com.apple.security.cs.allow-jit`, because YARA-X compiles
-  rules at scan time. No helper is installed. This
+- One Hardened Runtime exception, `com.apple.security.cs.allow-unsigned-executable-memory`,
+  because YARA-X compiles rules at scan time. The narrower `allow-jit` does not cover the way its
+  engine does that, and a scan crashes with it. No helper is installed. This
   survived the malware work on measured grounds: SIP restricts root, TCC restricts root, and
   `task_for_pid` still fails, so a root helper would add a permanent local privilege-escalation
   target in exchange for very little reach.

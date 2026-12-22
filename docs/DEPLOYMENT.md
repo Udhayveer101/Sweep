@@ -41,8 +41,10 @@ should be set to. An *Apple Development* certificate is not a substitute: the up
 
 ## The one entitlement
 
-`Resources/Sweep.entitlements` holds `com.apple.security.cs.allow-jit`. The bundled YARA-X library
-compiles rule conditions at scan time, and without it the Hardened Runtime kills the app. File
+`Resources/Sweep.entitlements` holds `com.apple.security.cs.allow-unsigned-executable-memory`.
+The bundled YARA-X library compiles rule conditions at scan time, and without it the Hardened Runtime
+kills the app; `allow-jit` alone is not enough. `make-release.sh` runs a rule with the signed app's own
+library and entitlements, because the tests run without the Hardened Runtime. File
 access is governed by TCC, not entitlements, and Sweep is not sandboxed.
 
 The bundle identifier is `com.sweep.app` and the signature is applied with a fixed identifier so
