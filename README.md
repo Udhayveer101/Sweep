@@ -95,7 +95,8 @@ Sweep is signed with a Developer ID certificate but **not notarized** (from 1.2.
 the first open of a copy downloaded in a browser. To allow it, once: try to open Sweep, then go to
 **System Settings → Privacy & Security** and click **Open Anyway**. The steps are in
 [`docs/INSTALL.md`](docs/INSTALL.md), with permissions and troubleshooting. Later updates install
-from inside Sweep and do not need this. Version 1.1.0 and earlier have no updater, so install 1.2.0
+from inside Sweep and do not need this, unless Sweep cannot replace itself where it is and opens the
+new disk image for you to drag over the old copy. Version 1.1.0 and earlier have no updater, so install 1.2.0
 over them by hand once.
 
 ## Build from source

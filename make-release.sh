@@ -11,8 +11,7 @@ cd "$(dirname "$0")"
 
 : "${SWEEP_SIGN_ID:?Set SWEEP_SIGN_ID — see: security find-identity -v -p codesigning}"
 
-# The updater only accepts a Developer ID signature and both architectures, so anything else would
-# publish an update nobody can install.
+# The updater only accepts a Developer ID signature, and a release has to run on both architectures.
 case "$SWEEP_SIGN_ID" in
     "Developer ID Application:"*) ;;
     *) echo "error: SWEEP_SIGN_ID must be a \"Developer ID Application\" identity" >&2; exit 1 ;;
