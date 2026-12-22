@@ -31,6 +31,9 @@ final class AppModel {
     var settingsNeedReview: Bool
     var fullDiskAccess: FullDiskAccess.Status = .indeterminate
     var history: [CleanupReport] = []
+    /// Until then an empty list means "not read yet", not "no cleanups".
+    private(set) var historyLoaded = false
+    private var loading: Task<Void, Never>?
     var storage: StorageOverview?
     /// Set when the volume figures could not be read at all, so the UI can say so rather than
     /// silently showing nothing.
@@ -98,7 +101,13 @@ final class AppModel {
 
     // MARK: - Lifecycle
 
+    /// Every window calls this; the work happens once.
     func load() async {
+        if loading == nil { loading = Task { await loadEverything() } }
+        await loading?.value
+    }
+
+    private func loadEverything() async {
         updates.start()
         // Once, and before any cleanup: `runCleanup` waits for it.
         if !recoveryStarted {
@@ -111,6 +120,7 @@ final class AppModel {
         refreshStorage()
         observeStorageChanges()
         history = await historyStore.all()
+        historyLoaded = true
     }
 
     /// Re-reads the volume figures from the system.

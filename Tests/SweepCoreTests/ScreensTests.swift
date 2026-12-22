@@ -124,6 +124,23 @@ struct ScreensTests {
         #expect(Problem.allCases.allSatisfy { $0.message.contains("then ") })
     }
 
+    @Test("Search and sort change only what is shown")
+    func arrange() {
+        func item(_ name: String, _ bytes: Int64, _ modified: TimeInterval) -> Item {
+            Item(category: .userCaches, path: "/x/\(name)", displayName: name, bytes: bytes,
+                 modified: Date(timeIntervalSince1970: modified), risk: .safe, rationale: [])
+        }
+        let items = [item("b", 1, 3), item("a", 2, 1), item("c", 3, 2)]
+        func names(_ order: ItemOrder, _ search: String = "") -> [String] {
+            order.arrange(items, search: search).map(\.displayName)
+        }
+        #expect(names(.suggested) == ["b", "a", "c"])
+        #expect(names(.largest) == ["c", "a", "b"])
+        #expect(names(.name) == ["a", "b", "c"])
+        #expect(names(.newest) == ["b", "c", "a"])
+        #expect(names(.name, "X/C") == ["c"])
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

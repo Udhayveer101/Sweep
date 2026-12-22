@@ -185,3 +185,30 @@ public enum Problem: Sendable, Equatable, CaseIterable {
         }
     }
 }
+
+/// How a category's list is ordered and searched. It only changes what is on screen.
+public enum ItemOrder: String, Sendable, CaseIterable, Identifiable {
+    case suggested, largest, name, newest
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .suggested: "Suggested"
+        case .largest: "Largest first"
+        case .name: "Name"
+        case .newest: "Newest first"
+        }
+    }
+
+    public func arrange(_ items: [Item], search: String = "") -> [Item] {
+        let found = search.isEmpty ? items : items.filter {
+            $0.displayName.localizedCaseInsensitiveContains(search) || $0.path.localizedCaseInsensitiveContains(search)
+        }
+        switch self {
+        case .suggested: return found
+        case .largest: return found.sorted { $0.bytes > $1.bytes }
+        case .name: return found.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        case .newest: return found.sorted { $0.modified > $1.modified }
+        }
+    }
+}

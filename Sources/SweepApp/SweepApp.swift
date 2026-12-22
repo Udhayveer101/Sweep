@@ -9,7 +9,7 @@ struct SweepApp: App {
         Window("Sweep", id: "main") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 860, minHeight: 560)
+                .frame(minWidth: 960, minHeight: 560)
                 .task { await model.load() }
         }
         .windowResizability(.contentMinSize)
@@ -28,6 +28,13 @@ struct SweepApp: App {
             }
         }
 
+        Window("History", id: "history") {
+            HistoryView()
+                .environment(model)
+                .frame(minWidth: 480, minHeight: 360)
+                .task { await model.load() }
+        }
+
         Settings {
             SettingsView().environment(model)
         }
@@ -36,6 +43,7 @@ struct SweepApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,7 +60,7 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .animation(.smooth(duration: 0.25), value: model.phase)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.phase)
         .alert(model.problem?.title ?? "",
                isPresented: Binding(get: { model.problem != nil },
                                     set: { if !$0 { model.problem = nil } }),

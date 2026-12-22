@@ -166,13 +166,18 @@ struct PermissionBanner: View {
 
 struct HistoryStrip: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if let last = model.history.first {
-            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(last.sizePhrase). All cleanups: \(model.history.sizePhrase).",
-                  systemImage: "clock.arrow.circlepath")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(last.sizePhrase). All cleanups: \(model.history.sizePhrase).",
+                      systemImage: "clock.arrow.circlepath")
+                    .foregroundStyle(.secondary)
+                Button("History…") { openWindow(id: "history") }
+                    .buttonStyle(.link)
+            }
+            .font(.callout)
         }
     }
 }
@@ -545,8 +550,25 @@ struct ItemList: View {
     @Environment(AppModel.self) private var model
     let category: SweepCategory
     @State private var highlighted: UUID?
+    @State private var inspected: UUID?
+    @State private var search = ""
+    @State private var order = ItemOrder.suggested
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        HStack(spacing: 0) {
+            column
+            if let item = model.items(in: category).first(where: { $0.id == inspected }) {
+                Divider()
+                ItemInspector(item: item) { inspected = nil }
+                    .frame(width: 270)
+            }
+        }
+        // A new category starts with its own list.
+        .onChange(of: category) { inspected = nil; highlighted = nil; search = "" }
+    }
+
+    @ViewBuilder private var column: some View {
         @Bindable var model = model
         let result = model.result(for: category)
         VStack(alignment: .leading, spacing: 0) {
@@ -587,11 +609,33 @@ struct ItemList: View {
                                            description: Text("Sweep checked this category and found nothing."))
                 }
             } else {
+                let all = model.items(in: category)
+                let shown = order.arrange(all, search: search)
+                HStack(spacing: 8) {
+                    TextField("Search this list", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Sort", selection: $order) {
+                        ForEach(ItemOrder.allCases) { Text($0.title).tag($0) }
+                    }
+                    .fixedSize()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                if shown.count < all.count {
+                    Text("Showing \(shown.count) of \(all.count). Rows the search hides keep their ticks.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                }
                 List(selection: $highlighted) {
-                    ForEach(model.items(in: category)) { item in
-                        ItemRow(item: item).tag(item.id)
+                    ForEach(shown) { item in
+                        ItemRow(item: item, isInspected: inspected == item.id) {
+                            inspected = inspected == item.id ? nil : item.id
+                        }
+                        .tag(item.id)
                     }
                 }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: order)
                 .listStyle(.inset)
                 .onKeyPress(.space) {
                     guard let item = model.items(in: category).first(where: { $0.id == highlighted })
@@ -651,7 +695,8 @@ struct SkipSummary: View {
 struct ItemRow: View {
     @Environment(AppModel.self) private var model
     let item: Item
-    @State private var showDetail = false
+    let isInspected: Bool
+    let inspect: () -> Void
     @State private var visual = RowVisual()
 
     var body: some View {
@@ -703,39 +748,12 @@ struct ItemRow: View {
                 Text(Format.bytes(item.bytes))
                     .font(.body.monospacedDigit())
                     .frame(minWidth: 72, alignment: .trailing)
-                Button {
-                    withAnimation(.smooth(duration: 0.25)) { showDetail.toggle() }
-                } label: {
-                    Image(systemName: showDetail ? "chevron.up.circle" : "info.circle").imageScale(.large)
+                Button(action: inspect) {
+                    Image(systemName: isInspected ? "info.circle.fill" : "info.circle").imageScale(.large)
                 }
                 .buttonStyle(.borderless)
                 .help("Why Sweep suggests this")
-                .accessibilityLabel("Why Sweep suggests this")
-            }
-
-            if showDetail {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(item.displayName).font(.callout).foregroundStyle(.secondary)
-                    Text("\(item.fileCount) file(s)").font(.callout).foregroundStyle(.secondary)
-                    ConfidenceRow(confidence: item.confidence)
-                    ForEach(item.rationale, id: \.self) { r in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(r.rule).font(.callout.bold()).frame(width: 120, alignment: .leading)
-                            Text(r.detail).font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if model.settings.showTechnicalDetail {
-                        Text(item.path).font(.callout.monospaced()).foregroundStyle(.tertiary)
-                            .textSelection(.enabled)
-                    }
-                    Button("Show in Finder") { model.reveal(item.path) }
-                        .buttonStyle(.link)
-                        .font(.callout)
-                }
-                .padding(.leading, 84)
-                .padding(.bottom, 4)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityLabel("Why Sweep suggests \(item.displayName)")
             }
         }
         .padding(.vertical, 4)
@@ -750,6 +768,46 @@ struct ItemRow: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.path, forType: .string)
             }
+        }
+    }
+}
+
+/// The "why" for one row, beside the list.
+struct ItemInspector: View {
+    @Environment(AppModel.self) private var model
+    let item: Item
+    let close: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.displayName).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(action: close) { Image(systemName: "xmark.circle") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Close details")
+                }
+                Text("\(item.fileCount) file(s) · \(Format.bytes(item.bytes))")
+                    .font(.callout).foregroundStyle(.secondary)
+                ConfidenceRow(confidence: item.confidence)
+                ForEach(item.rationale, id: \.self) { reason in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(reason.rule).font(.callout.bold())
+                        Text(reason.detail).font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if model.settings.showTechnicalDetail {
+                    Text(item.path).font(.callout.monospaced()).foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                }
+                Button("Show in Finder") { model.reveal(item.path) }
+                    .buttonStyle(.link)
+                    .font(.callout)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -788,6 +846,7 @@ struct RiskBadge: View {
 
 struct ResultsFooter: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var confirming: Bool
 
     var body: some View {
@@ -795,8 +854,8 @@ struct ResultsFooter: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Format.bytes(model.selectedBytes))
                     .font(.title2.weight(.semibold).monospacedDigit())
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.3), value: model.selectedBytes)
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.selectedBytes)
                 Text("\(model.selection.count) item(s) selected" + extra)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -838,6 +897,7 @@ struct CleaningView: View {
             if let progress = model.cleanupProgress, progress.total > 0 {
                 ProgressView(value: Double(progress.completed), total: Double(progress.total))
                     .frame(width: 320)
+                    .accessibilityLabel("Cleanup progress")
                 Text(progress.current).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).frame(width: 320)
                 Text("\(progress.completed) of \(progress.total)").font(.callout).foregroundStyle(.tertiary)
@@ -1068,8 +1128,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var model = model
-        TabView {
-            Form {
+        Form {
                 Section("Protected paths") {
                     Text("Sweep never touches these, on top of the locations it always protects.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -1079,6 +1138,7 @@ struct SettingsView: View {
                             Spacer()
                             Button("Remove…") { pathToRemove = path }
                                 .buttonStyle(.link)
+                                .accessibilityLabel("Stop protecting \(path)")
                         }
                     }
                     Button("Add…") { model.addProtectedPath() }
@@ -1099,11 +1159,6 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .tabItem { Label("General", systemImage: "gear") }
-
-            HistoryView()
-                .tabItem { Label("History", systemImage: "clock") }
-        }
         .frame(width: 520, height: 420)
         .confirmationDialog("Stop protecting this?",
                             isPresented: Binding(get: { pathToRemove != nil },
@@ -1126,7 +1181,9 @@ struct HistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            if model.history.isEmpty {
+            if !model.historyLoaded {
+                ProgressView("Reading history…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.history.isEmpty {
                 ContentUnavailableView("No cleanups yet", systemImage: "clock",
                                        description: Text("Sweep records every cleanup here, on this Mac only."))
             } else if query.isEmpty {
@@ -1210,8 +1267,8 @@ struct ConfidenceRow: View {
     let confidence: Confidence
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("Confidence").font(.callout.bold()).frame(width: 110, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Confidence").font(.callout.bold())
             Text("\(strength): \(explanation)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
