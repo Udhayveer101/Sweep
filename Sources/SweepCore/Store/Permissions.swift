@@ -78,8 +78,25 @@ public struct Settings: Codable, Sendable, Equatable {
     public var threatFeedAuthKey: String?
     /// What the user chose to trust. Ignore it while the settings still await confirmation.
     public var trustRules: [TrustRule]?
+    /// Paths the user never wants listed again.
+    public var neverShow: [String]?
 
     public init() {}
+
+    /// The report without the rows the user never wants listed, and how many that was. It only
+    /// hides: what is safe to clean is decided elsewhere. Apply it before anything is selected, so
+    /// that nothing hidden can be cleaned.
+    public func applyingNeverShow(to report: ScanReport) -> (report: ScanReport, hidden: Int) {
+        let paths = Set((neverShow ?? []).map(FS.normalize))
+        var shown = report
+        var hidden = 0
+        for index in shown.categories.indices {
+            let before = shown.categories[index].items.count
+            shown.categories[index].items.removeAll { paths.contains(FS.normalize($0.path)) }
+            hidden += before - shown.categories[index].items.count
+        }
+        return (shown, hidden)
+    }
 
     /// Decodes leniently: every field falls back to its default when the key is absent.
     ///
@@ -100,6 +117,7 @@ public struct Settings: Codable, Sendable, Equatable {
             ?? defaults.protectionEnabled
         // A malformed rule must not cost the protected list.
         trustRules = try? container.decodeIfPresent([TrustRule].self, forKey: .trustRules)
+        neverShow = try? container.decodeIfPresent([String].self, forKey: .neverShow)
     }
 
     // MARK: Persistence
@@ -181,7 +199,7 @@ public struct Settings: Codable, Sendable, Equatable {
         let changed = copies.contains { $0.seal == .wrong }
         // Ages decide what gets ticked, so an edited file does not get to choose them.
         if verified == nil, changed { settings.policy = SafetyPolicy() }
-        // What spares code is believed only from a copy whose signature verifies: edited, stripped
+        // What spares code or hides a row is believed only from a copy whose signature verifies: edited, stripped
         // of its signature or uncheckable, it is dropped, and confirming cannot sign it.
         if verified == nil { settings.dropExceptions() }
         var seen = Set<String>()
@@ -230,9 +248,12 @@ public struct Settings: Codable, Sendable, Equatable {
         return write(to: url, integrity: integrity)
     }
 
-    private var hasExceptions: Bool { trustRules?.isEmpty == false }
+    private var hasExceptions: Bool { trustRules?.isEmpty == false || neverShow?.isEmpty == false }
 
-    private mutating func dropExceptions() { trustRules = nil }
+    private mutating func dropExceptions() {
+        trustRules = nil
+        neverShow = nil
+    }
 
     private func write(to url: URL, integrity: Integrity?) -> Bool {
         guard let data = try? JSONEncoder.sweep.encode(self) else { return false }
