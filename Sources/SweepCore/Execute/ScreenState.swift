@@ -90,6 +90,9 @@ public struct ItemSelection: Sendable, Equatable {
     /// Ticked items that iCloud also holds, by name, for the confirmation.
     private var synced: [UUID: String] = [:]
     public var syncedNames: [String] { synced.values.sorted() }
+    private var apps = 0
+    /// Return must not confirm a clean that deletes for good, reaches other devices or takes an app.
+    public var cancelIsDefault: Bool { trashCount > 0 || apps > 0 || !synced.isEmpty }
 
     public init() {}
     public init(_ items: some Sequence<Item>) {
@@ -112,6 +115,7 @@ public struct ItemSelection: Sendable, Equatable {
         }
         bytes += Int64(sign) * item.bytes
         if item.category == .trash { trashCount += sign }
+        if item.path.hasSuffix(".app") { apps += sign }
         if item.removesEverywhere { synced[item.id] = selected ? item.displayName : nil }
     }
 }

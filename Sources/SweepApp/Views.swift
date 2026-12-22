@@ -193,6 +193,14 @@ struct ProtectionRow: View {
 
     var body: some View {
         let protection = model.protection
+        // Shown before and after a check: a changed file is not news that can wait for one.
+        ForEach(protection.tamperWarnings + [protection.journalProblem].compactMap { $0 }, id: \.self) { warning in
+            row {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(warning).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+        }
         switch protection.run.state {
         case .running(let phase):
             row {
@@ -424,6 +432,7 @@ struct ResultsView: View {
             Button(trashCount == model.selection.count ? "Delete Permanently" : "Clean",
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
+                .keyboardShortcut(model.selection.cancelIsDefault ? .defaultAction : .cancelAction)
         } message: {
             Text(model.selection.confirmMessage)
         }
@@ -754,15 +763,13 @@ struct ItemRow: View {
         let flagged = model.isFlagged(item)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if item.displayOnly == true || model.phase != .results {
+                if !item.isSelectable || model.phase != .results {
                     // Nothing to tick: Sweep never removes these, or the scan is not finished.
                     Color.clear.frame(width: 14, height: 14).accessibilityHidden(true)
                 } else {
                     Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
                                              set: { _ in model.toggle(item) }))
                         .labelsHidden()
-                        .disabled(!item.isSelectable)
-                        .help(item.isSelectable ? "" : "Sweep could not tell what this belongs to, so it will not remove it.")
                         .accessibilityLabel("Select \(item.displayName)")
                 }
 
@@ -1171,7 +1178,8 @@ struct SettingsReviewBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Check your protected list before cleaning", systemImage: "exclamationmark.triangle")
                     .font(.headline)
-                Text("Sweep could not read its settings file, so folders you protected may be missing from this list. Cleaning is off until you confirm it. The old file is kept.")
+                Text([model.settingsProblem, "Cleaning is off until you confirm this list."]
+                    .compactMap { $0 }.joined(separator: " "))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if model.settings.protectedPaths.isEmpty {
@@ -1187,6 +1195,16 @@ struct SettingsReviewBanner: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.1))
+        } else if let problem = model.settingsProblem {
+            // Nothing is blocked, but a changed copy must not go unsaid.
+            HStack {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                Spacer()
+                Button("OK") { model.settingsProblem = nil }
+            }
+            .padding(16)
             .background(.orange.opacity(0.1))
         }
     }
@@ -1213,6 +1231,7 @@ struct SettingsView: View {
                     }
                     Button("Add…") { model.addProtectedPath() }
                 }
+                FeedKeySection()
                 Section("Updates") {
                     LabeledContent("Version \(Bundle.main.shortVersion)") {
                         Button("Check for Updates…") { model.updates.checkNow() }
@@ -1242,6 +1261,49 @@ struct SettingsView: View {
         } message: { path in
             Text("Sweep may list files in \(path) in future scans.")
         }
+    }
+}
+
+/// The optional key for the feeds that ask for one. Kept in the Keychain, never shown again.
+struct FeedKeySection: View {
+    @Environment(AppModel.self) private var model
+    @State private var key = ""
+
+    private var typed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Section("Protection") {
+            SecureField("abuse.ch Auth-Key", text: $key)
+                .onSubmit(save)
+            HStack {
+                Button("Save Key", action: save)
+                    .disabled(typed.isEmpty)
+                if model.protection.hasFeedKey {
+                    Button("Forget Saved Key") { store("") }
+                }
+            }
+            Text(model.protection.hasFeedKey
+                 ? "A key is saved in your Keychain."
+                 : "Optional. Without a key, Update Definitions skips the abuse.ch feeds.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let problem = model.protection.feedKeyProblem {
+                Text(problem).font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func save() {
+        guard !typed.isEmpty else { return }
+        store(typed)
+    }
+
+    private func store(_ value: String) {
+        guard model.protection.saveFeedKey(value) else { return }
+        key = ""
+        // An older copy still waiting in the settings file would be used after this one is gone.
+        guard model.settings.threatFeedAuthKey != nil else { return }
+        model.settings.threatFeedAuthKey = nil
+        model.saveSettings()
     }
 }
 
@@ -1422,7 +1484,7 @@ struct CoverageSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("What Sweep covers").font(.title2)
-                Text("These are the categories macOS shows in System Settings › Storage. Sweep works only inside your home folder and never estimates areas it cannot measure, so several rows below carry no number by design.")
+                Text("These are the categories macOS shows in System Settings › Storage. Sweep removes files only from your home folder. A few places outside it are measured and shown, never removed. It does not estimate what it cannot measure, so several rows below carry no number.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

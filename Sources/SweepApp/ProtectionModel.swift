@@ -55,6 +55,9 @@ final class ProtectionModel {
     /// Browser extensions found on this Mac. Inventory only — Sweep reaches no verdict about
     /// these, it shows the user what is installed and what each one asked for.
     var browserExtensions: [BrowserExtension] = []
+    /// What starts by itself, the update settings and the Remediator log. Nil until first asked.
+    private(set) var lists: ProtectionLists?
+    private var readingLists = false
 
     /// Files are being moved into or out of quarantine right now.
     private var moving = false
@@ -106,6 +109,14 @@ final class ProtectionModel {
     func loadBrowserExtensions() async {
         let found = await Task.detached { BrowserExtensionInventory().enumerate() }.value
         browserExtensions = found.extensions
+    }
+
+    /// Slow, mostly for the log, so asked only when the sheet is opened.
+    func loadLists() async {
+        guard !readingLists else { return }
+        readingLists = true
+        defer { readingLists = false }
+        lists = await Task.detached { ProtectionLists.read() }.value
     }
 
     // MARK: - Scanning
@@ -237,6 +248,8 @@ final class ProtectionModel {
     }
 
     private func finishRestore(_ outcome: QuarantineOutcome, of entry: QuarantineEntry) {
+        // A refusal has to be read, not dropped.
+        outcomes = [outcome]
         if outcome.status == .restored { restorable.removeAll { $0.id == entry.id } }
     }
 
@@ -255,7 +268,9 @@ final class ProtectionModel {
     @discardableResult
     func saveFeedKey(_ key: String) -> Bool {
         let saved = Integrity.app?.saveFeedKey(key) ?? false
-        feedKeyProblem = saved ? nil : "Sweep could not save the key in your Keychain. Enter it again."
+        feedKeyProblem = saved ? nil
+            : key.isEmpty ? "Sweep could not remove the key from your Keychain."
+            : "Sweep could not save the key in your Keychain. Enter it again."
         hasFeedKey = Integrity.app?.feedKey != nil
         return saved
     }

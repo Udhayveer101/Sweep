@@ -130,16 +130,16 @@ public enum StorageCoverage {
             macOSCategory: "Developer",
             level: .partial,
             sweepCategories: [.developerJunk],
-            explanation: "Sweep covers regenerable build products and package caches. It does not count source code, simulators, or SDKs, which are not junk."),
+            explanation: "Sweep covers build products and package caches, and lists large developer downloads and old simulators for you to choose. Simulator runtimes are shown but never removed. It does not count your source code."),
         CoverageEntry(
             macOSCategory: "Documents",
             level: .partial,
             sweepCategories: [.largeOldFiles, .screenRecordings, .staleInstallers],
-            explanation: "Sweep surfaces large unopened files, screen captures and installers, and never pre-selects any of them. It deliberately does not attempt to total your documents."),
+            explanation: "Sweep surfaces large unopened files, screen captures and installers. It never ticks your own files or screen captures for you; only old installers can arrive ticked. It deliberately does not attempt to total your documents."),
         CoverageEntry(
             macOSCategory: "iCloud Drive",
             level: .notCovered,
-            explanation: "Files stored in iCloud may be placeholders on this Mac. Deleting them locally can remove them from iCloud on every device, so Sweep does not touch this area at all."),
+            explanation: "Sweep does not list the iCloud Drive folder. Desktop and Documents files that sync with iCloud can appear in other categories, where they are marked, never ticked for you, and removing one removes it on every device."),
         CoverageEntry(
             macOSCategory: "Mail",
             level: .notCovered,
@@ -154,8 +154,9 @@ public enum StorageCoverage {
             explanation: "A Photos library is a managed bundle whose internals must only be changed by Photos. Protected."),
         CoverageEntry(
             macOSCategory: "Other Users & Shared",
-            level: .notCovered,
-            explanation: "Belongs to other accounts on this Mac. Sweep works only inside your own home folder and cannot read it."),
+            level: .partial,
+            sweepCategories: [.largeOldFiles],
+            explanation: "Other accounts' files are theirs, and Sweep does not look inside them. The Shared folder is measured and shown, never removed."),
         CoverageEntry(
             macOSCategory: "macOS",
             level: .notCovered,
@@ -164,7 +165,7 @@ public enum StorageCoverage {
             macOSCategory: "System Data",
             level: .partial,
             sweepCategories: [.userCaches, .userLogs],
-            explanation: "A catch-all macOS uses for caches, logs, snapshots, swap and other system-managed files. Sweep addresses only the part inside your own Library: caches and logs it can attribute to an app. Most of System Data is outside its scope and Sweep does not estimate the remainder."),
+            explanation: "A catch-all macOS uses for caches, logs, snapshots, swap and other system-managed files. Sweep removes only the part inside your home folder, mainly caches and logs it can attribute to an app, and shows your temporary folder without touching it. Most of System Data is outside its scope and Sweep does not estimate the remainder."),
     ]
 
     /// Sweep categories that no macOS storage row corresponds to cleanly, kept visible so the

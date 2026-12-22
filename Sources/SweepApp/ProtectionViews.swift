@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SweepCore
 
@@ -137,9 +138,6 @@ struct ProtectionStatusRow: View {
         if !report.coverage.unreadable.isEmpty {
             parts.append("\(report.coverage.unreadable.count) location(s) not checked")
         }
-        if let partial = report.coverage.unchecked, !partial.isEmpty {
-            parts.append("\(partial.count) item(s) not fully checked")
-        }
         if let offline = report.coverage.revocationUnchecked {
             parts.append("\(offline) certificate(s) not checked for revocation")
         }
@@ -228,9 +226,6 @@ struct ProtectionSummary: View {
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
             text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
-        }
-        if let partial = report.coverage.unchecked, !partial.isEmpty {
-            text += " \(partial.count) item(s) could not be checked completely."
         }
         if let offline = report.coverage.revocationUnchecked {
             text += " Apple could not be asked whether \(offline) developer certificate(s) have been withdrawn, usually because this Mac is offline."
@@ -339,6 +334,29 @@ struct ProtectionDetailView: View {
             Divider()
 
             List {
+                if !model.protection.tamperWarnings.isEmpty {
+                    Section("Sweep's own files") {
+                        ForEach(model.protection.tamperWarnings, id: \.self) { warning in
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                if !model.protection.updateProblems.isEmpty {
+                    Section("The last definitions update did not finish") {
+                        ForEach(model.protection.updateProblems, id: \.feed) { problem in
+                            Label("\(problem.feed): \(problem.reason)", systemImage: "arrow.clockwise.circle")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                if !model.protection.outcomes.isEmpty {
+                    Section("Results") {
+                        ForEach(model.protection.outcomes) { outcome in
+                            OutcomeRow(outcome: outcome)
+                        }
+                    }
+                }
                 if let report = model.protection.report {
                     let verdict = model.protection.verdict(for: report)
                     if !verdict.weaknesses.isEmpty || !verdict.unchecked.isEmpty {
@@ -380,6 +398,7 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                ProtectionListSections()
                 if let problem = model.protection.journalProblem {
                     Section("Quarantine") {
                         Label(problem, systemImage: "exclamationmark.triangle")
@@ -401,13 +420,6 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
-                if !model.protection.outcomes.isEmpty {
-                    Section("Results") {
-                        ForEach(model.protection.outcomes) { outcome in
-                            OutcomeRow(outcome: outcome)
-                        }
-                    }
-                }
             }
             .listStyle(.inset)
 
@@ -415,6 +427,7 @@ struct ProtectionDetailView: View {
             ProtectionFooter(confirming: $confirming)
         }
         .frame(minWidth: 680, minHeight: 480)
+        .task { await model.protection.loadLists() }
         .confirmationDialog("Quarantine \(model.protection.selectedFindings.count) item(s)?",
                             isPresented: $confirming) {
             Button("Move to Quarantine", role: .destructive) {
@@ -423,6 +436,44 @@ struct ProtectionDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Nothing is deleted. Each item is moved somewhere it cannot run, and your own startup items that run it are stopped. You can put any of them back from this window.")
+        }
+    }
+}
+
+/// What starts by itself, the update settings and the Remediator log.
+struct ProtectionListSections: View {
+    @Environment(AppModel.self) private var model
+    @State private var expanded = false
+
+    var body: some View {
+        if let lists = model.protection.lists {
+            Section("macOS updates and scans") {
+                ForEach(lists.updates, id: \.self) { Text($0).font(.callout) }
+                Text(lists.remediator).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Runs automatically") {
+                if lists.unreadableStartup > 0 {
+                    Text("Could not check \(lists.unreadableStartup) startup location(s).")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                DisclosureGroup("\(lists.startsItself.count) startup item(s) found", isExpanded: $expanded) {
+                    ForEach(lists.startsItself) { item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(item.name) · \(item.how)").font(.callout)
+                            Text(item.path).font(.callout).foregroundStyle(.tertiary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        } else {
+            Section("Runs automatically") {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading startup items, update settings and logs…").font(.callout)
+                }
+            }
         }
     }
 }
@@ -567,7 +618,7 @@ struct ThreatBadge: View {
 struct QuarantineRow: View {
     @Environment(AppModel.self) private var model
     let entry: QuarantineEntry
-    @State private var confirmingPutBack = false
+    @State private var pending: PutBackStep?
     @State private var confirmingTrash = false
 
     var body: some View {
@@ -585,12 +636,11 @@ struct QuarantineRow: View {
             }
             Spacer()
             Button("Put Back") {
-                // Something that no longer matches anything can go straight back, unless it
-                // starts by itself.
-                if !startsItself, model.protection.restorable.contains(where: { $0.id == entry.id }) {
+                let step = putBackStep
+                if step == .now {
                     Task { await model.protection.restore(entry) }
                 } else {
-                    confirmingPutBack = true
+                    pending = step
                 }
             }
             if entry.removed == nil {
@@ -599,13 +649,22 @@ struct QuarantineRow: View {
             }
         }
         .padding(.vertical, 2)
-        .confirmationDialog("Put back \(entry.displayName)?", isPresented: $confirmingPutBack) {
-            Button("Put Back", role: .destructive) { Task { await model.protection.restore(entry) } }
+        .confirmationDialog("Put back \(entry.displayName)?",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            presenting: pending) { step in
+            switch step {
+            case .ask(_, let confirmed):
+                Button("Put Back", role: .destructive) {
+                    Task { await model.protection.restore(entry, confirmed: confirmed) }
+                }
+            case .chooseFolder:
+                Button("Choose Folder…") { chooseFolder() }
+            case .now:
+                EmptyView()
+            }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(startsItself
-                 ? "Sweep flagged this. Putting it back lets it start automatically again."
-                 : "Sweep flagged this. Putting it back lets it run again.")
+        } message: { step in
+            Text(step.message)
         }
         .confirmationDialog("Move \(entry.displayName) to the Trash?", isPresented: $confirmingTrash) {
             Button("Move to Trash", role: .destructive) { Task { await model.protection.moveToTrash(entry) } }
@@ -615,7 +674,23 @@ struct QuarantineRow: View {
         }
     }
 
-    private var startsItself: Bool { entry.launchLabel != nil || entry.linked != nil }
+    private var putBackStep: PutBackStep {
+        let held = model.protection.quarantined + model.protection.removed
+        return PutBackStep.decide(entry, partner: held.first { $0.id == entry.linked },
+                                  trust: model.protection.entryTrust,
+                                  stoppedMatching: model.protection.restorable.contains { $0.id == entry.id })
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose a folder to put \(entry.displayName) in."
+        panel.prompt = "Put It Here"
+        guard panel.runModal() == .OK, let folder = panel.url?.path else { return }
+        Task { await model.protection.restore(entry, into: folder) }
+    }
 
     private var history: String {
         var text = "Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
@@ -636,6 +711,11 @@ struct OutcomeRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(outcome.displayName).font(.callout)
+                // Put back somewhere else than it came from, so say where.
+                if outcome.status == .restored {
+                    Text(outcome.path).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
                 if let reason = outcome.reason {
                     Text(reason).font(.callout).foregroundStyle(.secondary)
                 }

@@ -233,7 +233,7 @@ public struct CategoryResult: Sendable, Identifiable {
     public var wasBlocked: Bool { !unreadableRoots.isEmpty }
 
     /// What could be cleaned, so rows that are only shown do not count.
-    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.displayOnly == true ? 0 : $1.bytes) } }
+    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.isSelectable ? $1.bytes : 0) } }
     public var selectedBytes: Int64 { items.filter(\.autoSelected).reduce(0) { $0 + $1.bytes } }
 }
 
