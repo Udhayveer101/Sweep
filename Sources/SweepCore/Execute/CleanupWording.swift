@@ -22,6 +22,24 @@ extension CleanupReport {
     }
 }
 
+extension CleanupReport {
+    /// Said above Put Back: never "everything" when some of it was deleted for good.
+    public var putBackHeadline: String {
+        let deleted = outcomes.filter { $0.status == .deleted }.count
+        let trashed = outcomes.filter { $0.status == .trashed }.count
+        guard deleted > 0 else { return "\(trashed) item(s) went to the Trash" }
+        return "\(trashed) item(s) went to the Trash. \(deleted) deleted for good cannot be put back"
+    }
+}
+
+extension ScanReport {
+    /// The one collapsed line for what was found and not offered. Nil when nothing was hidden.
+    public var hiddenLine: String? {
+        guard hiddenCount > 0 else { return nil }
+        return "\(hiddenCount) protected item(s), \(Format.bytes(hiddenBytes)), hidden in the folders Sweep checks"
+    }
+}
+
 extension Array where Element == CleanupReport {
     /// Every cleanup added together.
     public var sizePhrase: String {
