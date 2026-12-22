@@ -118,6 +118,12 @@ struct ScreensTests {
         #expect(!policy.allows(link))
     }
 
+    @Test("Every problem names itself and a next step")
+    func problems() {
+        #expect(Set(Problem.allCases.map(\.title)).count == Problem.allCases.count)
+        #expect(Problem.allCases.allSatisfy { $0.message.contains("then ") })
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

@@ -24,7 +24,7 @@ final class AppModel {
     var scanningCategories: Set<SweepCategory> = []
     private(set) var scanProgress = ScanProgress()
     var cleanupProgress: (completed: Int, total: Int, current: String)?
-    var errorMessage: String?
+    var problem: Problem?
     var settings: Settings
     /// The settings file could not be read, so the protected list may be incomplete. Cleaning is
     /// blocked until the user has looked at it.
@@ -177,7 +177,7 @@ final class AppModel {
         selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
-        errorMessage = nil
+        problem = nil
 
         let context = makeContext()
         // A result from a previous run must not survive into a scan that did not produce one.
@@ -208,7 +208,7 @@ final class AppModel {
                 phase = .results
             } catch {
                 guard !Task.isCancelled, run == scanRun else { return }
-                errorMessage = "The scan could not start: \(error.localizedDescription)"
+                problem = .scanNotStarted
                 phase = .idle
             }
         }
@@ -294,10 +294,11 @@ final class AppModel {
                     }
                 }
             }
-            await historyStore.record(report)
+            let saved = await historyStore.record(report)
             let all = await historyStore.all()
             await MainActor.run {
                 self.cleanupReport = report
+                if !saved { self.problem = .historyNotSaved }
                 self.history = all
                 self.cleanupProgress = nil
                 self.refreshStorage()
@@ -428,14 +429,14 @@ final class AppModel {
         // While the list is unconfirmed the unreadable file stays as it is; confirming saves.
         guard !settingsNeedReview else { return }
         if !settings.save(to: Settings.defaultURL) {
-            errorMessage = "Sweep could not save your settings. Check that your disk has free space and that you can write to ~/Library/Application Support/Sweep."
+            problem = .settingsNotSaved
         }
     }
 
     /// The user has reviewed the protected list after the settings file could not be read.
     func confirmProtectedList() {
         guard settings.replaceUnreadable(at: Settings.defaultURL) else {
-            errorMessage = "Sweep could not save the protected list. Check that you can write to ~/Library/Application Support/Sweep."
+            problem = .protectedListNotSaved
             return
         }
         settingsNeedReview = false

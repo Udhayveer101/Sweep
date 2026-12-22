@@ -155,3 +155,33 @@ public struct PreviewPolicy: Sendable {
         return !excluded.contains { resolved == $0 || FS.isDescendant(resolved, of: $0) }
     }
 }
+
+/// Something the user has to hear about: what failed, and what to do next.
+public enum Problem: Sendable, Equatable, CaseIterable {
+    case scanNotStarted
+    case settingsNotSaved
+    case protectedListNotSaved
+    case historyNotSaved
+
+    public var title: String {
+        switch self {
+        case .scanNotStarted: "The scan did not start"
+        case .settingsNotSaved: "Your settings were not saved"
+        case .protectedListNotSaved: "The protected list was not saved"
+        case .historyNotSaved: "This cleanup is not in History yet"
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .scanNotStarted:
+            "An earlier scan was still running. Wait a moment, then press Scan again."
+        case .settingsNotSaved:
+            "Check that your disk has free space and that you can write to ~/Library/Application Support/Sweep, then change the setting again."
+        case .protectedListNotSaved:
+            "Cleaning stays off. Check that you can write to ~/Library/Application Support/Sweep, then press This List Is Right again."
+        case .historyNotSaved:
+            "Sweep could not write its history file. Free some disk space, then quit and reopen Sweep: it adds the cleanup back from its journal."
+        }
+    }
+}

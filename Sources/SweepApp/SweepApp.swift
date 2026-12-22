@@ -53,12 +53,13 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(.smooth(duration: 0.25), value: model.phase)
-        .alert("Something went wrong",
-               isPresented: Binding(get: { model.errorMessage != nil },
-                                    set: { if !$0 { model.errorMessage = nil } })) {
-            Button("OK", role: .cancel) { model.errorMessage = nil }
-        } message: {
-            Text(model.errorMessage ?? "")
+        .alert(model.problem?.title ?? "",
+               isPresented: Binding(get: { model.problem != nil },
+                                    set: { if !$0 { model.problem = nil } }),
+               presenting: model.problem) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { problem in
+            Text(problem.message)
         }
     }
 }
