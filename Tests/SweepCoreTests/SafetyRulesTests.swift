@@ -112,3 +112,135 @@ struct TrashRuleTests {
         #expect(out[0].items.map(\.autoSelected) == [false])
     }
 }
+
+@Suite("Safety rules: protected places")
+struct ProtectedPlaceTests {
+
+    @Test("Refuses each place on the list", arguments: [
+        "Library/CloudStorage/OneDrive-Personal/a", "Dropbox/a", "Dropbox (Work)/a", "OneDrive/a",
+        "OneDrive - Acme/a", "Google Drive/a", "Box/a", "box sync/a",
+        "Library/Application Support/Sweep/settings.json", "Library/Caches/com.sweep.app/updates",
+        "Library/Caches/Sweep", "Library/Application Support/Google/Chrome/Default/History",
+        "Library/Application Support/Firefox/Profiles/x", "Library/Application Support/Code/User/settings.json",
+        "Pictures/Other.photoslibrary", "Pictures/Old.photolibrary/x", "Pictures/A.migratedphotolibrary",
+        "Movies/Trip.imovielibrary/clip.mov", "Movies/Cut.fcpbundle/a/b", "Music/Song.logicx/Alternatives",
+        "Music/Jam.band/projectData", "Pictures/Catalog Previews.lrdata/x",
+        "Documents/project/.ssh/id", ".password-store/a.gpg", ".netrc", ".git-credentials", ".npmrc",
+        "Library/Application Support/1Password 4", "Library/Containers/com.1password.1password",
+        "Library/Application Support/Bitcoin", "Library/Application Support/Electrum",
+        "Library/Application Support/Exodus", "Library/Application Support/Ledger Live", "library/keychains/x",
+    ])
+    func listed(_ relative: String) {
+        let f = Fixture()
+        #expect(f.engine.eligibility(of: f.root + "/" + relative) == .protectedLocation)
+    }
+
+    @Test("Look-alike names stay eligible")
+    func lookAlikes() {
+        let f = Fixture()
+        for relative in ["Documents/Boxes", "Documents/Dropbox notes.txt", "Library/Caches/com.example.app",
+                         "Developer/project/.npmrc", "Movies/Trip.imovielibrary"] {
+            #expect(f.engine.eligibility(of: f.root + "/" + relative) == nil, "\(relative)")
+        }
+    }
+
+    @Test("A moved Dropbox folder is read from info.json")
+    func movedDropbox() {
+        let f = Fixture()
+        f.file("Documents/Sync/Team/a.txt")
+        let info = f.root + "/.dropbox/info.json"
+        f.dir(".dropbox")
+        try? Data("{\"personal\":{\"path\":\"\(f.root)/Documents/Sync\"}}".utf8)
+            .write(to: URL(fileURLWithPath: info))
+        #expect(f.engine.eligibility(of: f.root + "/Documents/Sync/Team/a.txt") == .protectedLocation)
+        #expect(f.engine.eligibility(of: f.root + "/Documents") == .containsProtected)
+    }
+
+    @Test("A broken info.json fails closed", arguments: ["not json", "{}", "{\"personal\":{}}"])
+    func brokenDropbox(_ contents: String) {
+        let f = Fixture()
+        f.dir(".dropbox")
+        try? Data(contents.utf8).write(to: URL(fileURLWithPath: f.root + "/.dropbox/info.json"))
+        #expect(f.engine.eligibility(of: f.root + "/Documents/a") == .dropboxUnreadable)
+        #expect(f.engine.eligibility(of: f.root + "/Downloads/a.dmg") == .dropboxUnreadable)
+        #expect(f.engine.eligibility(of: f.root + "/Library/Caches/com.example.app") == nil)
+    }
+
+    @Test("Only the named caches of a profile are eligible, and only for review")
+    func profileCaches() {
+        let f = Fixture()
+        let chrome = f.root + "/Library/Application Support/Google/Chrome/Default/"
+        let code = f.root + "/Library/Application Support/Code/"
+        let old = UsageEvidence(modified: Date().addingTimeInterval(-400 * days))
+        for path in [chrome + "Cache", chrome + "Code Cache", chrome + "GPUCache",
+                     chrome + "Service Worker/CacheStorage", chrome + "Service Worker/ScriptCache", code + "Cache"] {
+            #expect(f.engine.eligibility(of: path) == nil, "\(path)")
+            let v = f.engine.classify(path: path, category: .userCaches, evidence: old,
+                                      bytes: 500_000_000, attribution: .pathConvention)
+            #expect(v.risk == .review, "\(path)")
+        }
+        for path in [chrome + "Service Worker", chrome + "Service Worker/Database", chrome + "Cookies",
+                     chrome + "cache", code + "User/globalStorage/Cache", chrome + "Storage/ext/id/Cache"] {
+            #expect(f.engine.eligibility(of: path) == .protectedLocation, "\(path)")
+        }
+    }
+}
+
+@Suite("Safety rules: parents of protected things")
+struct ContainingFolderTests {
+
+    @Test("A folder holding something protected or listed is refused", arguments: [
+        "Documents/p/deep/.ssh/id", "Documents/p/deep/Family.photoslibrary/db", "Documents/p/.gnupg/key",
+    ])
+    func nested(_ child: String) {
+        let f = Fixture()
+        f.file(child)
+        #expect(f.engine.eligibility(of: f.root + "/Documents/p") == .containsProtected)
+    }
+
+    @Test("A user-listed path protects its parents")
+    func userListed() {
+        let f = Fixture()
+        var policy = SafetyPolicy()
+        policy.userProtectedPaths = [f.root + "/Library/Caches/app/keep"]
+        let engine = SafetyEngine(home: f.root, policy: policy)
+        #expect(engine.eligibility(of: f.root + "/Library/Caches/app") == .containsProtected)
+        #expect(engine.eligibility(of: f.root + "/Library") == .containsProtected)
+        #expect(engine.eligibility(of: f.root + "/Library/Caches/other") == nil)
+    }
+
+    @Test("A folder that cannot be fully read is refused")
+    func unreadable() throws {
+        let f = Fixture()
+        f.file("Documents/p/sub/a")
+        let sub = f.root + "/Documents/p/sub"
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sub)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sub) }
+        guard getuid() != 0 else { return }
+        #expect(f.engine.eligibility(of: f.root + "/Documents/p") == .notFullyChecked)
+    }
+
+    @Test("A folder holding a media library takes its review verdict")
+    func reviewChild() async {
+        let f = Fixture()
+        f.file("Library/Caches/com.example.gone/Trip.imovielibrary/clip.mov", bytes: 20_000_000)
+        f.ageTree("Library/Caches/com.example.gone", age: 90 * days)
+        let result = await CacheScanner().scan(f.context())
+        #expect(result.items.map(\.risk) == [.review])
+    }
+
+    @Test("Scanners drop a folder holding a key, and do not walk into protected folders")
+    func walks() async {
+        let f = Fixture()
+        f.file("Library/Caches/com.example.gone/.ssh/id", bytes: 20_000_000)
+        #expect(await CacheScanner().scan(f.context()).items.isEmpty)
+
+        f.file("Documents/.password-store/big.bin", bytes: 3_000_000, age: 400 * days)
+        f.file("Documents/mine/big.bin", bytes: 3_000_000, age: 400 * days)
+        f.file("Documents/listed/big.bin", bytes: 3_000_000, age: 400 * days)
+        var policy = SafetyPolicy()
+        policy.userProtectedPaths = [f.root + "/Documents/listed"]
+        let result = await LargeFileScanner(minimumBytes: 1_000_000).scan(f.context(policy: policy))
+        #expect(result.items.map(\.path) == [f.root + "/Documents/mine/big.bin"])
+    }
+}
