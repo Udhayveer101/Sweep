@@ -8,7 +8,8 @@ import CoreServices
 /// Deliberately small: there is no appcast to host, no signing key to manage
 /// beyond the Developer ID the DMG already carries, and no background daemon.
 /// The releases API is the feed, the published `.sha256` is the integrity
-/// check, and the app inside the notarised DMG replaces the running one.
+/// check, and the app inside the signed DMG replaces the running one. Releases are not
+/// notarized, so the signature checks here are what vouch for an update.
 public struct UpdateChecker: @unchecked Sendable {
 
     public struct Update: Sendable, Equatable {
@@ -42,6 +43,12 @@ public struct UpdateChecker: @unchecked Sendable {
     let session: URLSession
     // UserDefaults is thread-safe but not Sendable, hence @unchecked above.
     let defaults: UserDefaults
+    // Replaced in tests, which have no Developer ID identity to sign with.
+    var signatureCheck: @Sendable (URL) -> Bool = { UpdateChecker.signedByUs($0) }
+    /// True only when Apple says so: offline, a certificate is not known to be revoked.
+    var revocationCheck: @Sendable (URL) -> Bool = {
+        CodeSignatureInspector.inspect(path: $0.path).status == .revoked
+    }
 
     public init(current: String = Bundle.main.shortVersion,
                 tagPrefix: String = "v",
@@ -149,8 +156,7 @@ public struct UpdateChecker: @unchecked Sendable {
     }
 
     /// Downloads the installer and checks it against the published digest.
-    /// A mismatch deletes the file and throws: an unverified DMG is never
-    /// handed to the user, even though it would also be caught by Gatekeeper.
+    /// A mismatch deletes the file and throws: an unverified DMG is never handed to the user.
     public func download(_ update: Update) async throws -> URL {
         let dir = Self.cacheDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -177,8 +183,8 @@ public struct UpdateChecker: @unchecked Sendable {
             throw UpdateError.digestMismatch
         }
         try payload.write(to: destination, options: .atomic)
-        // This app is not sandboxed, so nothing marks the file as downloaded
-        // and Gatekeeper would never assess it. Mark it the way a browser would.
+        // This app is not sandboxed, so nothing marks the file as downloaded. Mark it the way
+        // a browser would: a copy the user drags out by hand then gets macOS's usual check.
         var url = destination
         var values = URLResourceValues()
         values.quarantineProperties = [kLSQuarantineAgentNameKey as String: "Sweep",
@@ -202,17 +208,37 @@ public struct UpdateChecker: @unchecked Sendable {
         return hex
     }
 
-    static func signedByUs(_ app: URL) -> Bool {
-        let check = Process()
-        check.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        check.arguments = ["--verify", "--deep", "--strict",
-                           "-R=identifier \"\(releaseIdentifier)\" and anchor apple generic and certificate leaf[subject.OU] = \"\(releaseTeam)\"",
-                           app.path]
-        check.standardOutput = FileHandle.nullDevice
-        check.standardError = FileHandle.nullDevice
-        guard (try? check.run()) != nil else { return false }
-        check.waitUntilExit()
-        return check.terminationStatus == 0
+    /// A Developer ID Application certificate of our team, issued under Apple's anchor. The two
+    /// marker fields keep out the team's development and ad-hoc builds. `make-release.sh`
+    /// demands the same, so nothing is published that this would refuse.
+    static let releaseRequirement = "identifier \"\(releaseIdentifier)\" and anchor apple generic"
+        + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+        + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        + " and certificate leaf[subject.OU] = \"\(releaseTeam)\""
+
+    /// The bundle is intact, nested code included, and its signature meets `requirement`.
+    static func signedByUs(_ app: URL, requirement: String = releaseRequirement) -> Bool {
+        run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=\(requirement)", app.path]) == 0
+    }
+
+    /// Everything an app from a release must satisfy before it may replace this one. The
+    /// version is read from the app itself, so a newer tag cannot carry an older build.
+    func accepts(_ app: URL) -> Bool {
+        guard signatureCheck(app), !revocationCheck(app),
+              let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              info["CFBundleIdentifier"] as? String == Self.releaseIdentifier,
+              let version = info["CFBundleShortVersionString"] as? String else { return false }
+        return Self.isNewer(version, than: current)
+    }
+
+    /// Lifts the staged copy's quarantine only once it has passed every check; a refused copy
+    /// is removed.
+    func admit(_ staged: URL) throws {
+        guard accepts(staged) else {
+            try? FileManager.default.removeItem(at: staged)
+            throw UpdateError.untrustedSignature
+        }
+        Self.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staged.path])
     }
 
     @discardableResult
@@ -228,7 +254,7 @@ public struct UpdateChecker: @unchecked Sendable {
     }
 
     /// Attaches the DMG and returns its mount point and the app inside,
-    /// detaching again if anything on it is not signed by us.
+    /// detaching again if any app on it would be refused.
     private func mountVerified(_ dmg: URL) throws -> (mount: String, app: URL) {
         let attach = Process()
         attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
@@ -252,7 +278,7 @@ public struct UpdateChecker: @unchecked Sendable {
         let apps = ((try? FileManager.default.contentsOfDirectory(atPath: mount)) ?? [])
             .filter { $0.hasSuffix(".app") }
             .map { URL(fileURLWithPath: mount).appendingPathComponent($0) }
-        guard let app = apps.first, apps.allSatisfy(Self.signedByUs) else {
+        guard let app = apps.first, apps.allSatisfy(accepts) else {
             Self.run("/usr/bin/hdiutil", ["detach", "-quiet", mount])
             throw UpdateError.untrustedSignature
         }
@@ -282,9 +308,8 @@ public struct UpdateChecker: @unchecked Sendable {
     /// running translocated or from a folder the user cannot write - and the
     /// caller should fall back to `reveal`.
     ///
-    /// The copy is checked twice: our team signed it, and Gatekeeper accepts
-    /// it (notarised). Only then is the quarantine flag removed, which is what
-    /// lets it relaunch without a "downloaded from the internet" prompt.
+    /// The copy is checked again (see `accepts`), and only then is the quarantine flag
+    /// removed, which is what lets an app that is not notarized relaunch without being blocked.
     public func stage(_ dmg: URL, replacing bundle: URL = Bundle.main.bundleURL) throws -> URL? {
         let fm = FileManager.default
         guard bundle.pathExtension == "app", !bundle.path.contains("/AppTranslocation/"),
@@ -294,14 +319,11 @@ public struct UpdateChecker: @unchecked Sendable {
 
         let staged = Self.stagingURL(for: bundle)
         try? fm.removeItem(at: staged)
-        guard Self.run("/usr/bin/ditto", [app.path, staged.path]) == 0,
-              Self.signedByUs(staged),
-              Self.run("/usr/sbin/spctl", ["--assess", "--type", "execute", staged.path]) == 0
-        else {
+        guard Self.run("/usr/bin/ditto", [app.path, staged.path]) == 0 else {
             try? fm.removeItem(at: staged)
             throw UpdateError.untrustedSignature
         }
-        Self.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staged.path])
+        try admit(staged)
         return staged
     }
 
