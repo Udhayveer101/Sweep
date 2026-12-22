@@ -421,3 +421,190 @@ struct FalsePositiveBudgetTests {
         #expect(!report.threats.contains { bare.contains($0.path) })
     }
 }
+
+@Suite("Interpreters")
+struct InterpreterTests {
+
+    @Test("Finds the script behind each interpreter, and guesses nothing")
+    func resolves() throws {
+        let f = Fixture("detect-interpreter")
+        let script = f.file("jobs/run.py", bytes: 8)
+        let jobs = f.root + "/jobs"
+        func target(_ program: String, _ arguments: [String]) -> String? {
+            Interpreter.script(program: program, arguments: [program] + arguments, cwd: jobs, home: f.root)
+        }
+        #expect(target("/bin/sh", [script]) == script)
+        #expect(target("/bin/zsh", ["-l", "run.py"]) == script)
+        #expect(target("/usr/bin/python3.12", ["-u", "-W", "ignore", "run.py"]) == script)
+        #expect(target("/Library/Frameworks/Python.app/Contents/MacOS/Python", [script]) == script)
+        #expect(target("/usr/local/bin/node", ["--require", "other", script]) == script)
+        #expect(target("/usr/bin/osascript", ["-l", "JavaScript", script]) == script)
+        #expect(target("/usr/bin/php", ["-f", script]) == script)
+        #expect(target("/usr/bin/env", ["A=1", "-i", "/bin/sh", script]) == script)
+        #expect(target("/usr/bin/env", ["-S", "bash -x \(script)"]) == script)
+        #expect(target("/bin/sh", ["-c", "exec ~/jobs/run.py --quiet"]) == script)
+
+        #expect(target("/bin/sh", ["-c", "echo \(script)"]) == nil)
+        #expect(target("/usr/bin/python3", ["-m", "http.server"]) == nil)
+        #expect(target("/usr/bin/python3", ["-c", script]) == nil)
+        #expect(target("/usr/bin/osascript", ["-e", script]) == nil)
+        #expect(target("/usr/local/bin/tool", [script]) == nil)
+        #expect(target("/bin/sh", ["missing.sh"]) == nil)
+    }
+
+    @Test("A bare program name is found on launchd's path, never in Sweep's folder")
+    func bareNames() throws {
+        let f = Fixture("detect-bare")
+        #expect(Interpreter.locate("sh", cwd: "/", searchPath: ["/bin"]) == "/bin/sh")
+        // `Package.swift` sits in the folder the tests run from.
+        #expect(Interpreter.locate("Package.swift", cwd: f.root, searchPath: ["/bin"]) == f.root + "/Package.swift")
+
+        let plist = f.dir("Library/LaunchAgents") + "/a.plist"
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "a", "ProgramArguments": ["sh", "run.sh"], "WorkingDirectory": f.root,
+                               "EnvironmentVariables": ["TOKEN": "secret", "DYLD_INSERT_LIBRARIES": "/x"]],
+            format: .xml, options: 0).write(to: URL(fileURLWithPath: plist))
+        let script = f.file("run.sh", bytes: 8)
+        let entry = try #require(PersistenceEnumerator(home: f.root, includeSystemDomains: false)
+            .enumerate().entries.first)
+        #expect(entry.programPath == "/bin/sh")
+        #expect(entry.scriptPath == script)
+        #expect(entry.injectedLibraries == ["DYLD_INSERT_LIBRARIES": "/x"])
+    }
+
+    private func procargs(_ argc: Int32, _ strings: [String], padding: Int = 3) -> [UInt8] {
+        var out = withUnsafeBytes(of: argc) { Array($0) } + Array("/bin/sh".utf8) + [0]
+        out += [UInt8](repeating: 0, count: padding)
+        for string in strings { out += Array(string.utf8) + [0] }
+        return out
+    }
+
+    @Test("Command-line buffers are bounds-checked and the environment is never returned")
+    func parsing() {
+        let parse = ProcessInventory.arguments(procargs:)
+        #expect(parse(procargs(2, ["sh", "a.sh", "TOKEN=secret"])) == ["sh", "a.sh"])
+        #expect(parse([]) == nil)
+        #expect(parse([1, 0, 0]) == nil)
+        #expect(parse([1, 0, 0, 0]) == nil)
+        #expect(parse(procargs(-1, ["sh"])) == nil)
+        #expect(parse(procargs(0, ["sh"])) == nil)
+        #expect(parse(procargs(Int32.max, ["sh"])) == nil)
+        #expect(parse(procargs(3, ["sh", "a.sh"])) == nil)
+        #expect(parse(Array(procargs(1, ["sh"]).dropLast())) == nil)
+        #expect(parse([2, 0, 0, 0] + Array("no terminator".utf8)) == nil)
+        #expect(parse([1, 0, 0, 0, 0, 0, 0, 0]) == nil)
+        for length in 0..<procargs(2, ["sh", "a.sh"]).count {
+            _ = parse(Array(procargs(2, ["sh", "a.sh"]).prefix(length)))
+        }
+    }
+
+    @Test("The command line of this process can be read")
+    func live() throws {
+        let command = try #require(ProcessInventory.command(of: getpid()))
+        #expect(!command.arguments.isEmpty)
+        #expect(command.cwd.hasPrefix("/"))
+    }
+}
+
+@Suite("Scripts behind interpreters")
+struct InterpreterScanTests {
+
+    private func agent(_ f: Fixture, _ label: String, _ arguments: [String]) throws -> String {
+        let path = f.dir("Library/LaunchAgents") + "/\(label).plist"
+        try PropertyListSerialization.data(fromPropertyList: ["Label": label, "ProgramArguments": arguments],
+                                           format: .xml, options: 0).write(to: URL(fileURLWithPath: path))
+        return path
+    }
+
+    @Test("A startup script is judged itself, and every startup item that runs it is kept and moved")
+    func startupScript() async throws {
+        let f = Fixture("detect-startup-script")
+        let script = f.file("payload/run", bytes: 64)
+        try run("/bin/chmod", ["755", script])
+        let first = try agent(f, "a", ["/bin/sh", script])
+        let second = try agent(f, "b", ["/usr/bin/env", "bash", script])
+        let hash = try #require(SHA256Digest.hex(ofFileAt: script))
+
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root + "/payload"],
+            definitions: DefinitionsStore(malwareHashes: [hash]), scanSystemDomains: false))
+        let finding = try #require(report.threats.first { $0.path == script })
+        #expect(finding.threat == .maliciousPersistence)
+        // Named a script, so never accused of being an unsigned program.
+        #expect(!finding.signals.contains { $0.kind == .unsigned })
+        #expect(Set([finding.persistence, finding.otherPersistence?.first].compactMap { $0?.configPath })
+                == [first, second])
+
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.root,
+                                    launchctl: { _ in 0 }, processes: { [] })
+        let outcome = await store.quarantine(finding)
+        #expect(outcome.status == .quarantined, "\(outcome.reason ?? "")")
+        #expect(!FS.exists(script), "\(outcome.reason ?? "")")
+        #expect(!FS.exists(first), "\(outcome.reason ?? "")")
+        #expect(!FS.exists(second), "\(outcome.reason ?? "")")
+    }
+
+    @Test("Every startup item that runs one program goes with it, however it names it")
+    func sharedProgram() async throws {
+        let f = Fixture("detect-shared-program")
+        let program = f.file("payload/helperd", bytes: 64)
+        try run("/bin/chmod", ["755", program])
+        let first = try agent(f, "a", [program])
+        let second = f.dir("Library/LaunchAgents") + "/b.plist"
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "b", "ProgramArguments": ["helperd"],
+                               "EnvironmentVariables": ["PATH": f.root + "/payload"]],
+            format: .xml, options: 0).write(to: URL(fileURLWithPath: second))
+        let hash = try #require(SHA256Digest.hex(ofFileAt: program))
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root + "/payload"],
+            definitions: DefinitionsStore(malwareHashes: [hash]), scanSystemDomains: false))
+        let finding = try #require(report.threats.first { $0.path == program })
+
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.root,
+                                    launchctl: { _ in 0 }, processes: { [] })
+        let outcome = await store.quarantine(finding)
+        #expect(outcome.status == .quarantined, "\(outcome.reason ?? "")")
+        for path in [program, first, second] { #expect(!FS.exists(path), "\(outcome.reason ?? "")") }
+    }
+
+    @Test("Only the accused startup item moves when the program is a shared interpreter")
+    func sharedInterpreter() async throws {
+        let f = Fixture("detect-shared-interpreter")
+        let python = f.file("payload/python3", bytes: 64)
+        try run("/bin/chmod", ["755", python])
+        let innocent = try agent(f, "a", [python, "-V"])
+        let accused = f.dir("Library/LaunchAgents") + "/b.plist"
+        try PropertyListSerialization.data(
+            fromPropertyList: ["Label": "b", "ProgramArguments": [python],
+                               "EnvironmentVariables": ["DYLD_INSERT_LIBRARIES": "/x"]],
+            format: .xml, options: 0).write(to: URL(fileURLWithPath: accused))
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.root + "/payload"], scanSystemDomains: false))
+        let finding = try #require(report.findings.first { $0.path == python })
+        #expect(finding.persistence?.configPath == accused)
+
+        let store = QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.root,
+                                    launchctl: { _ in 0 }, processes: { [] })
+        let outcome = await store.quarantine(finding)
+        #expect(outcome.status == .quarantined, "\(outcome.reason ?? "")")
+        #expect(!FS.exists(accused))
+        #expect(FS.exists(innocent))
+        #expect(FS.exists(python))
+    }
+
+    @Test("A running script is checked wherever it lives")
+    func runningScript() async throws {
+        let f = Fixture("detect-running-script")
+        let script = f.file("elsewhere/job.py", bytes: 64)
+        let folder = f.root + "/elsewhere"
+        let hash = try #require(SHA256Digest.hex(ofFileAt: script))
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            home: f.root, roots: [f.dir("Downloads")],
+            definitions: DefinitionsStore(malwareHashes: [hash]), scanSystemDomains: false,
+            processes: { [.init(pid: 42, path: "/usr/bin/python3")] },
+            command: { _ in .init(arguments: ["python3", "job.py"], cwd: folder) }))
+        #expect(report.findings.map(\.path) == [script])
+        #expect(report.findings.first?.runningPID == 42)
+    }
+}
