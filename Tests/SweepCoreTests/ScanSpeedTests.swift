@@ -183,3 +183,37 @@ private final class Counter: @unchecked Sendable {
     func add(_ value: Bool) { lock.withLock { results.append(value) } }
     var all: Bool { results.count == 2 && results.allSatisfy { $0 } }
 }
+
+/// Read-only, and only when asked: how long a scan of this Mac takes and how far it gets.
+@Suite("Live scan timing", .enabled(if: ProcessInfo.processInfo.environment["SWEEP_SPEED_LIVE"] == "1"))
+struct LiveScanTimingTests {
+
+    private static func cpu() -> Double {
+        var u = rusage()
+        getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
+    }
+
+    private static func load() -> Int {
+        var values = [0.0, 0, 0]
+        getloadavg(&values, 3)
+        return Int(values[0])
+    }
+
+    @Test("Times one scan of this Mac")
+    func timeThisMac() async throws {
+        let engine = YaraEngine(ruleSets: YaraEngine.availableSets(definitionsDirectory: DefinitionsStore.defaultDirectory))
+        let before = (load: Self.load(), cpu: Self.cpu(), at: Date())
+        let report = try await MalwareScanner().scan(context: ProtectionContext(
+            definitions: DefinitionsStore.load(), yara: engine.isLoaded ? engine : nil))
+        print(String(format: "elapsed %.0fs, cpu %.0fs", Date().timeIntervalSince(before.at), Self.cpu() - before.cpu)
+              + ", load \(before.load) then \(Self.load())")
+        print("examined \(report.coverage.artifactsExamined), trusted \(report.coverage.artifactsTrusted), "
+              + "unchecked \(report.coverage.unchecked?.count ?? 0), unreadable \(report.coverage.unreadable.count)")
+        print("threats \(report.threats.count), unknown \(report.findings.filter { $0.threat == .unknown }.count)")
+        for finding in report.threats {
+            print("  [\(finding.threat.rawValue)/\(finding.confidence.rawValue)] \(finding.displayName): \(finding.summary)")
+        }
+        #expect(report.findings.allSatisfy { !$0.autoSelected || $0.signals.contains(where: \.isExactIdentity) })
+    }
+}
