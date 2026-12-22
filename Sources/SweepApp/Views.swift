@@ -719,6 +719,7 @@ struct DoneView: View {
                 Button("Done") { model.reset() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(model.canUndo ? nil : .defaultAction)
+                    .disabled(model.isUndoing)
             }
             .padding(16)
         }
@@ -754,6 +755,11 @@ struct UndoBanner: View {
                         Text("\(( failure.path as NSString).lastPathComponent): \(failure.reason)")
                             .font(.callout).foregroundStyle(.secondary)
                     }
+                }
+            } else if model.isUndoing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Putting things back…").font(.headline)
                 }
             } else {
                 HStack {

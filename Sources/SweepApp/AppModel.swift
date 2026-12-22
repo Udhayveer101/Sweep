@@ -69,12 +69,12 @@ final class AppModel {
         (report?.allItems ?? []).filter { selection.contains($0.id) }
     }
     var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.bytes } }
-    var isBusy: Bool { phase == .scanning || phase == .cleaning }
+    var isBusy: Bool { phase == .scanning || phase == .cleaning || isUndoing }
 
     /// False while quitting to install an update would cut work off or take away Put Back.
     var safeToQuit: Bool {
         !isBusy && !protection.isWorking
-            && !canUndo && recoveryFinished && !isUndoing
+            && !canUndo && recoveryFinished
             && (recoveredResult != nil || recoveredRestorable.isEmpty)
     }
 
@@ -168,6 +168,7 @@ final class AppModel {
         phase = .scanning
         report = nil
         cleanupReport = nil
+        undoResult = nil
         selection = []
         scanningCategories = []
         completedCategories = []
@@ -329,11 +330,14 @@ final class AppModel {
     }
 
     func undoCleanup() {
-        guard let report = cleanupReport else { return }
+        // A second click would restore again and overwrite what the first one found.
+        guard !isUndoing, undoResult == nil, let report = cleanupReport else { return }
+        isUndoing = true
         undoTask?.cancel()
         undoSecondsRemaining = 0
         Task {
             undoResult = await Restorer().restore(report)
+            isUndoing = false
             refreshStorage()
         }
     }
@@ -426,6 +430,7 @@ final class AppModel {
     }
 
     func reset() {
+        guard !isUndoing else { return }
         phase = .idle
         report = nil
         cleanupReport = nil
