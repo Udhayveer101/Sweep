@@ -46,7 +46,27 @@ extension ScanReport {
 
     /// True only when an empty result means there is nothing: every folder was read and every
     /// scanner finished.
-    public var checkedEverything: Bool { uncheckedRoots.isEmpty && !partial && !limitedByPermissions }
+    public var checkedEverything: Bool {
+        categories.allSatisfy(\.readInFull) && !cancelled && !limitedByPermissions
+    }
+
+    /// Takes out rows that are no longer where the scan saw them, and returns them.
+    public mutating func remove(under paths: Set<String>) -> [Item] {
+        func gone(_ item: Item) -> Bool {
+            paths.contains { item.path == $0 || FS.isDescendant(item.path, of: $0) }
+        }
+        let removed = allItems.filter(gone)
+        for index in categories.indices { categories[index].items.removeAll(where: gone) }
+        return removed
+    }
+}
+
+extension CategoryResult {
+    /// Nothing went unread. Only then does an empty list mean there is nothing there.
+    public var readInFull: Bool {
+        unreadableRoots.isEmpty && failure == nil
+            && skipped.allSatisfy { $0.reason == .vanished || $0.reason == .symlink }
+    }
 }
 
 extension Array where Element == CleanupReport {

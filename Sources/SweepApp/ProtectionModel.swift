@@ -19,6 +19,10 @@ final class ProtectionModel {
     /// Everything the last finished check flagged. Kept while a new check runs, so those files
     /// are not treated as ordinary ones in the meantime.
     private(set) var flaggedPaths: Set<String> = []
+    /// The flagged ones that are threats, not merely things that could not be checked.
+    private(set) var threatPaths: Set<String> = []
+    /// Told which paths have just left their place.
+    var onQuarantined: (Set<String>) -> Void = { _ in }
     var quarantined: [QuarantineEntry] = []
     /// Quarantined items since moved to the Trash.
     var removed: [QuarantineEntry] = []
@@ -86,18 +90,6 @@ final class ProtectionModel {
         browserExtensions = found.extensions
     }
 
-    /// Drops any previous protection result. Used when protection is switched off or a scan
-    /// runs without it, so the UI never shows findings from a run that did not just happen.
-    /// Quarantine contents are untouched: those are the user's, not this scan's.
-    func clearResults() {
-        scanTask?.cancel()
-        report = nil
-        run.reset()
-        selection = []
-        outcomes = []
-        ruleSetProblems = []
-    }
-
     // MARK: - Scanning
 
     /// Starts a check and returns at once. Does nothing while one is running.
@@ -156,6 +148,7 @@ final class ProtectionModel {
             report = result
             selection = Set(result.findings.filter(\.autoSelected).map(\.id))
             flaggedPaths = Set(result.findings.map(\.path))
+            threatPaths = Set(result.threats.map(\.path))
 
             // Establish the trust baseline on the first completed scan, and never again:
             // silently re-baselining would trust anything that arrived since.
@@ -200,6 +193,7 @@ final class ProtectionModel {
         // Drop the ones that are now handled, keep the ones that were refused or failed so the
         // user can see what still needs attention.
         let handled = Set(results.filter { $0.status == .quarantined }.map(\.path))
+        onQuarantined(handled)
         report?.findings.removeAll { handled.contains($0.path) }
         selection.subtract(items.filter { handled.contains($0.path) }.map(\.id))
     }

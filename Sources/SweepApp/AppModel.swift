@@ -61,6 +61,8 @@ final class AppModel {
     private var scanTask: Task<Void, Never>?
     /// Which scan is current, so a cancelled one cannot report into the next.
     private var scanRun = 0
+    /// Cancel stops the malware check only if this scan started it.
+    private var startedProtection = false
     private var cleanupTask: Task<Void, Never>?
     private var undoTask: Task<Void, Never>?
     private var storageObservers: [any NSObjectProtocol] = []
@@ -69,6 +71,10 @@ final class AppModel {
         let loaded = Settings.open(at: Settings.defaultURL)
         settings = loaded.settings
         settingsNeedReview = loaded.needsReview
+        protection.onQuarantined = { [weak self] paths in
+            guard let self, let removed = report?.remove(under: paths) else { return }
+            for item in removed { selection.set(item, to: false) }
+        }
     }
 
     // MARK: - Derived
@@ -181,6 +187,7 @@ final class AppModel {
     func startScan() {
         guard !isBusy else { return }
         phase = .scanning
+        previewURL = nil
         report = nil
         cleanupReport = nil
         undoResult = nil
@@ -190,14 +197,13 @@ final class AppModel {
         problem = nil
 
         let context = makeContext()
-        // A result from a previous run must not survive into a scan that did not produce one.
-        // A check the user started by itself is left alone either way.
+        // With protection off, the last check's findings stay: they are still true, and the row
+        // says when it ran.
+        startedProtection = settings.protectionEnabled && !protection.isScanning
         // Faster while the user can see it; behind a hidden window it yields to other work.
         let priority: TaskPriority = NSApp.occlusionState.contains(.visible) ? .userInitiated : .utility
         if settings.protectionEnabled {
             protection.startScan(priority: priority)
-        } else if !protection.isScanning {
-            protection.clearResults()
         }
 
         scanRun += 1
@@ -240,7 +246,7 @@ final class AppModel {
     func cancelScan() {
         scanTask?.cancel()
         scanRun += 1
-        protection.cancel()
+        if startedProtection { protection.cancel() }
         phase = .idle
     }
 
@@ -288,6 +294,7 @@ final class AppModel {
     func runCleanup() {
         guard !isBusy, recoveryFinished, !settingsNeedReview, !selection.isEmpty else { return }
         phase = .cleaning
+        previewURL = nil
         cleanupProgress = nil
         let items = selectedItems
         let executor = CleanupExecutor(
@@ -402,7 +409,7 @@ final class AppModel {
 
     /// Whether the malware check flagged this item or something inside it.
     func isFlagged(_ item: Item) -> Bool {
-        protection.flaggedPaths.contains { $0 == item.path || $0.hasPrefix(item.path + "/") }
+        protection.threatPaths.contains { $0 == item.path || $0.hasPrefix(item.path + "/") }
     }
 
     func quickLook(_ item: Item) {
@@ -461,14 +468,12 @@ final class AppModel {
         guard !isBusy, !protection.isScanning, settings.protectionEnabled != enabled else { return }
         settings.protectionEnabled = enabled
         saveSettings()
-        // Turning it off clears any previous protection result, so the UI cannot keep showing
-        // findings from a scan mode that is no longer active.
-        if !enabled { protection.clearResults() }
     }
 
     func reset() {
         guard !isUndoing else { return }
         phase = .idle
+        previewURL = nil
         report = nil
         cleanupReport = nil
         selection = ItemSelection()

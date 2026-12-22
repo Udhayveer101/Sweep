@@ -216,6 +216,12 @@ struct ProtectionRow: View {
                 checkButton
             }
         case .finished:
+            if let finished = protection.report?.finished {
+                Text("Malware check finished \(finished.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
             ProtectionStatusRow()
         case .idle:
             if offersCheck {
@@ -299,7 +305,7 @@ struct ScanningRow: View {
         HStack(spacing: 8) {
             if let result {
                 // A tick only for a category that was read in full.
-                if result.wasBlocked || result.failure != nil {
+                if !result.readInFull {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
                 } else {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -325,7 +331,7 @@ struct ScanningRow: View {
     private func summary(_ result: CategoryResult) -> String {
         if result.failure != nil { return "not scanned" }
         let found = result.items.isEmpty ? "" : "\(result.items.count) · \(Format.bytes(result.totalBytes))"
-        guard result.wasBlocked else { return found.isEmpty ? "nothing found" : found }
+        guard !result.readInFull else { return found.isEmpty ? "nothing found" : found }
         return found.isEmpty ? "could not check" : found + ", partly checked"
     }
 }
@@ -427,8 +433,9 @@ struct EmptyResultsView: View {
                     .lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 460)
             }
-            ForEach(report.categories.filter { $0.failure != nil }) { result in
-                Text("\(result.category.title) could not be scanned. Scan again.")
+            ForEach(report.categories.filter { !$0.readInFull && !$0.wasBlocked }) { result in
+                Text(result.failure != nil ? "\(result.category.title) could not be scanned. Scan again."
+                     : "\(result.category.title): \(result.skipped.count) location(s) could not be read.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -513,7 +520,7 @@ struct CategoryRow: View {
             }
             Spacer()
             // A blocked category has no honest number to show, so it shows none.
-            Text(result.wasBlocked && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
+            Text(!result.readInFull && result.items.isEmpty ? "—" : Format.bytes(result.totalBytes))
                 .font(.body.monospacedDigit())
                 .foregroundStyle(result.items.isEmpty ? .tertiary : .secondary)
         }
@@ -540,9 +547,9 @@ struct CategoryRow: View {
     private var subtitle: String {
         if result.failure != nil { return "Could not be scanned" }
         if result.wasBlocked && result.items.isEmpty { return "Blocked by macOS" }
-        if result.items.isEmpty { return "Nothing found" }
+        if result.items.isEmpty { return result.readInFull ? "Nothing found" : "Could not check all of it" }
         let selected = result.items.filter { model.selection.contains($0.id) }.count
-        return "\(selected) of \(result.items.count) selected" + (result.wasBlocked ? ", some not checked" : "")
+        return "\(selected) of \(result.items.count) selected" + (result.readInFull ? "" : ", some not checked")
     }
 }
 
@@ -604,6 +611,9 @@ struct ItemList: View {
                 } else if result?.failure != nil {
                     ContentUnavailableView("Could not check this", systemImage: "exclamationmark.triangle",
                                            description: Text("The scan of this category did not finish. Scan again."))
+                } else if result?.readInFull == false {
+                    ContentUnavailableView("Not everything here could be checked", systemImage: "exclamationmark.triangle",
+                                           description: Text("Sweep found nothing in what it could read. It does not know what is in the rest."))
                 } else {
                     ContentUnavailableView("Nothing found here", systemImage: "tray",
                                            description: Text("Sweep checked this category and found nothing."))
@@ -757,7 +767,7 @@ struct ItemRow: View {
             }
         }
         .padding(.vertical, 4)
-        .task(id: "\(item.path)|\(flagged)") {
+        .task(id: "\(item.path)|\(flagged)|\(model.protection.flaggedPaths.contains(item.path))") {
             visual = await ItemOwner.visual(for: item, policy: model.previewPolicy, flagged: flagged)
         }
         .contextMenu {
@@ -880,7 +890,7 @@ struct ResultsFooter: View {
     private var extra: String {
         guard let report = model.report else { return "" }
         if report.limitedByPermissions { return ". Some locations were hidden by macOS." }
-        if !report.uncheckedRoots.isEmpty { return ". Some folders could not be checked." }
+        if !report.partial && !report.checkedEverything { return ". Some places could not be checked." }
         if report.partial { return ". The scan finished only partly." }
         return ""
     }

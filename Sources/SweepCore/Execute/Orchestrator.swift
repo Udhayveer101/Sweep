@@ -131,16 +131,18 @@ public struct ScanProgress: Sendable {
 
     public init() {}
 
-    public mutating func add(_ result: CategoryResult) { results.append(result) }
+    public mutating func add(_ result: CategoryResult) {
+        results.append(result)
+        totalBytes = ScanOrchestrator.deduplicate(results).reduce(0) { $0 + $1.totalBytes }
+    }
 
     public func result(for category: SweepCategory) -> CategoryResult? {
         results.first { $0.category == category }
     }
 
-    /// Counted the way the report counts it, so a folder found twice is not added twice.
-    public var totalBytes: Int64 {
-        ScanOrchestrator.deduplicate(results).reduce(0) { $0 + $1.totalBytes }
-    }
+    /// Counted the way the report counts it, so a folder found twice is not added twice. Kept,
+    /// not computed on each redraw.
+    public private(set) var totalBytes: Int64 = 0
 }
 
 /// Decides what arrives pre-selected: `.safe`, in a category that may be pre-selected.

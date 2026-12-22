@@ -141,6 +141,28 @@ struct ScreensTests {
         #expect(names(.name, "X/C") == ["c"])
     }
 
+    @Test("A skipped folder means the category was not read in full")
+    func readInFull() {
+        var category = CategoryResult(category: .userCaches)
+        category.skipped = [SkipRecord(path: "/x/a", reason: .vanished), SkipRecord(path: "/x/b", reason: .symlink)]
+        #expect(category.readInFull)
+        category.skipped.append(SkipRecord(path: "/x/c", reason: .cloudOnly))
+        #expect(!category.readInFull)
+    }
+
+    @Test("Rows that have moved away leave the results")
+    func removal() {
+        func item(_ path: String) -> Item {
+            Item(category: .userCaches, path: path, displayName: path, bytes: 1,
+                 modified: Date(), risk: .safe, rationale: [])
+        }
+        var report = ScanReport(categories: [CategoryResult(category: .userCaches,
+                                                           items: [item("/x/a"), item("/x/a/b"), item("/x/ab")])],
+                                started: Date(), finished: Date(), cancelled: false, limitedByPermissions: false)
+        #expect(report.remove(under: ["/x/a"]).count == 2)
+        #expect(report.allItems.map(\.path) == ["/x/ab"])
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)
