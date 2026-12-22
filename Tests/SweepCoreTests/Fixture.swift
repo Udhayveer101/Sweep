@@ -34,6 +34,11 @@ final class Fixture {
         return p
     }
 
+    /// Marks a file the way a browser marks a download.
+    func markDownloaded(_ path: String) {
+        _ = setxattr(path, "com.apple.quarantine", "0081;0;Safari;", 14, 0, 0)
+    }
+
     /// Ages an entire subtree. Directory modification dates count as activity signals, so a
     /// realistically "old" tree needs its intermediate directories aged too.
     func ageTree(_ relative: String, age: TimeInterval) {

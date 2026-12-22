@@ -345,3 +345,25 @@ struct ExceptionTests {
         #expect(check(allowed, RunningApps(bundleIDs: owners)) == .inUse)
     }
 }
+
+@Suite("Safety rules: installers")
+struct InstallerRuleTests {
+
+    @Test("Only a downloaded, unencrypted installer arrives ticked")
+    func ticked() async {
+        let f = Fixture()
+        f.markDownloaded(f.file("Downloads/plain.dmg", bytes: 5_000_000, age: 90 * days))
+        f.file("Downloads/mine.dmg", bytes: 5_000_000, age: 90 * days)
+        let from = f.file("Downloads/from.pkg", bytes: 5_000_000, age: 90 * days)
+        _ = setxattr(from, "com.apple.metadata:kMDItemWhereFroms", "x", 1, 0, 0)
+        let secret = f.file("Downloads/vault.dmg")
+        try? (Data("encrcdsa".utf8) + Data(count: 5_000_000)).write(to: URL(fileURLWithPath: secret))
+        f.markDownloaded(secret)
+        f.touch(secret, age: 90 * days)
+
+        var result = await InstallerScanner().scan(f.context())
+        result = RecommendationEngine().apply(to: [result])[0]
+        #expect(result.items.count == 4)
+        #expect(Set(result.items.filter(\.autoSelected).map(\.displayName)) == ["plain.dmg", "from.pkg"])
+    }
+}

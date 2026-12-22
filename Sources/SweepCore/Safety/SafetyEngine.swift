@@ -530,6 +530,18 @@ public struct SafetyEngine: Sendable {
         if isProfileCache(path) {
             holds.append(Rationale(rule: "Inside an app profile", detail: "Quit the app before removing this."))
         }
+        if category == .staleInstallers {
+            if !Self.hasDownloadOrigin(path) {
+                holds.append(Rationale(
+                    rule: "No download record",
+                    detail: "Nothing says this was downloaded, so it may be a file you made yourself."))
+            }
+            if Self.mayBeEncryptedImage(path) {
+                holds.append(Rationale(
+                    rule: "Encrypted or unreadable image",
+                    detail: "An encrypted disk image is usually your own storage, not an installer."))
+            }
+        }
         if let contents, !Self.sawEverything(contents) {
             holds.append(Rationale(rule: "Not fully checked", detail: Refusal.notFullyChecked.rawValue))
         }
@@ -625,6 +637,19 @@ public struct SafetyEngine: Sendable {
             return verdict(.safe, "Regenerable",
                            "\(category.consequence) Nothing has written to it in \(ageDays) days.")
         }
+    }
+
+    /// Read from the file itself: browsers and Mail set these, a file made here has neither.
+    static func hasDownloadOrigin(_ path: String) -> Bool {
+        FS.attribute("com.apple.quarantine", of: path) != nil
+            || FS.attribute("com.apple.metadata:kMDItemWhereFroms", of: path) != nil
+    }
+
+    /// An encrypted image starts with `encrcdsa`. A header that cannot be read counts too.
+    static func mayBeEncryptedImage(_ path: String) -> Bool {
+        guard (path as NSString).pathExtension.lowercased() == "dmg" else { return false }
+        guard let head = FS.head(path, count: 8) else { return true }
+        return head == Data("encrcdsa".utf8)
     }
 
     func ageThreshold(for category: SweepCategory) -> Int {

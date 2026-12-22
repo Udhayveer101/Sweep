@@ -120,6 +120,19 @@ public enum FS {
         return try body()
     }
 
+    /// The first bytes of a regular file, without downloading it. Nil when it cannot be read.
+    public static func head(_ path: String, count: Int) -> Data? {
+        withoutDownloading {
+            guard let m = meta(path), !m.isDirectory, !m.isSymlink, !m.isCloudOnly else { return nil }
+            let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            var data = Data(count: count)
+            let got = data.withUnsafeMutableBytes { read(fd, $0.baseAddress, count) }
+            return got >= 0 ? data.prefix(got) : nil
+        }
+    }
+
     // MARK: - Traversal
 
     public struct WalkLimits: Sendable {
