@@ -4,26 +4,31 @@ import Foundation
 
 extension ScanContext {
     /// Measures a candidate path, gathers macOS usage evidence for it, and runs both through
-    /// the safety engine. Returns nil when the path vanished or the engine refuses it outright.
+    /// the safety engine. Returns nil when the path vanished, the engine refuses it outright, or it is
+    /// not the user's to remove, which is counted as hidden.
     func makeItem(path: String,
                   category: SweepCategory,
                   displayName: String? = nil,
                   attribution: Attribution? = nil,
                   owningBundleID: String? = nil,
                   doubt: String? = nil,
-                  into skipped: inout [SkipRecord]) -> Item? {
-        guard FS.exists(path) else {
-            skipped.append(SkipRecord(path: path, reason: .vanished))
+                  into result: inout CategoryResult) -> Item? {
+        guard let meta = FS.meta(path) else {
+            result.skipped.append(SkipRecord(path: path, reason: .vanished))
             return nil
         }
-        if FS.isSymlink(path) {
-            skipped.append(SkipRecord(path: path, reason: .symlink))
+        if meta.isSymlink {
+            result.skipped.append(SkipRecord(path: path, reason: .symlink))
             return nil
         }
         // Before measuring, so a protected folder is never opened.
         if safety.pathRefusal(of: path, runningApps: runningApps) != nil { return nil }
+        if !mayOffer(meta) {
+            hide(path, into: &result)
+            return nil
+        }
         let agg = FS.aggregate(path, limits: limits, watch: safety.contentsWatch(for: category))
-        skipped.append(contentsOf: agg.skipped)
+        result.skipped.append(contentsOf: agg.skipped)
         guard agg.bytes > 0 else { return nil }
 
         // Reuse the newest modification date the size walk already computed rather than
@@ -54,14 +59,18 @@ extension ScanContext {
                     measured: Item.Measurement(agg))
     }
 
+    /// Another user's files, and what System Integrity Protection guards, could not be removed.
+    func mayOffer(_ meta: FS.Meta) -> Bool { meta.owner == userID && !meta.isRestricted }
+
     /// Counts something Sweep will not offer, for the one collapsed line on screen.
     func hide(_ path: String, into result: inout CategoryResult) {
         // Before measuring, so a protected folder is never opened.
         guard !FS.isSymlink(path), safety.pathRefusal(of: path) == nil else { return }
-        let bytes = FS.aggregate(path, limits: limits, watch: safety.contentsWatch).bytes
-        guard bytes > 0 else { return }
+        let walk = FS.aggregate(path, limits: limits, watch: safety.contentsWatch)
+        // Something that could not be read is still counted, at whatever size was seen.
+        guard walk.bytes > 0 || walk.truncated else { return }
         result.hiddenCount += 1
-        result.hiddenBytes += bytes
+        result.hiddenBytes += walk.bytes
     }
 
     /// Lists a scanner root, recording an unreadable root distinctly from an empty one.
@@ -124,7 +133,7 @@ public struct CacheScanner: CleanupScanner {
             let match = ctx.installed.attribute(folderName: name)
             if let item = ctx.makeItem(path: entry, category: category,
                                        attribution: match.attribution,
-                                       owningBundleID: match.bundleID, into: &result.skipped) {
+                                       owningBundleID: match.bundleID, into: &result) {
                 result.items.append(item)
             }
         }
@@ -145,7 +154,7 @@ public struct LogScanner: CleanupScanner {
             let match = ctx.installed.attribute(folderName: (entry as NSString).lastPathComponent)
             if let item = ctx.makeItem(path: entry, category: category,
                                        attribution: match.attribution,
-                                       owningBundleID: match.bundleID, into: &result.skipped) {
+                                       owningBundleID: match.bundleID, into: &result) {
                 result.items.append(item)
             }
         }
@@ -165,7 +174,7 @@ public struct TrashScanner: CleanupScanner {
         // that as "nothing found" would tell the user their Trash is empty when it is not.
         for entry in ctx.rootChildren(ctx.path(".Trash"), into: &result) {
             if Task.isCancelled { return result }
-            if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+            if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
         }
@@ -188,6 +197,10 @@ public struct DeveloperJunkScanner: CleanupScanner {
         ("Library/Caches/CocoaPods", "CocoaPods cache", false),
         ("Library/Caches/org.swift.swiftpm", "Swift Package Manager cache", false),
         ("Library/Caches/Homebrew", "Homebrew download cache", false),
+        ("Library/Caches/com.apple.dt.Xcode", "Xcode cache", false),
+        ("Library/Caches/pip", "pip cache", false),
+        ("Library/Caches/Yarn", "Yarn cache", false),
+        ("Library/Caches/node-gyp", "node-gyp headers", false),
         (".npm/_cacache", "npm cache", false),
         (".gradle/caches", "Gradle cache", false),
         (".cargo/registry/cache", "Cargo registry cache", false),
@@ -207,13 +220,16 @@ public struct DeveloperJunkScanner: CleanupScanner {
                     let name = (entry as NSString).lastPathComponent
                     if let item = ctx.makeItem(path: entry, category: category,
                                                displayName: "\(loc.label): \(name)",
-                                               attribution: .pathConvention, into: &result.skipped) {
+                                               attribution: .pathConvention, into: &result) {
                         result.items.append(item)
                     }
                 }
             } else if let item = ctx.makeItem(path: root, category: category,
                                               displayName: loc.label,
-                                              attribution: .pathConvention, into: &result.skipped) {
+                                              attribution: .pathConvention,
+                                              // So an open Xcode keeps its cache.
+                                              owningBundleID: loc.relative.hasSuffix("com.apple.dt.Xcode")
+                                                  ? "com.apple.dt.Xcode" : nil, into: &result) {
                 result.items.append(item)
             }
         }
@@ -235,7 +251,7 @@ public struct InstallerScanner: CleanupScanner {
             for entry in ctx.rootChildren(ctx.path(folder), into: &result) {
                 if Task.isCancelled { return result }
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()) else { continue }
-                if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+                if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }
             }
@@ -294,7 +310,7 @@ public struct LeftoverScanner: CleanupScanner {
                                            displayName: displayName(folder: folderName, declared: declared),
                                            attribution: match.attribution,
                                            owningBundleID: match.bundleID, doubt: match.doubt,
-                                           into: &result.skipped) {
+                                           into: &result) {
                     result.items.append(item)
                 }
             }
@@ -403,7 +419,7 @@ public struct LargeFileScanner: CleanupScanner {
                 continue
             }
             guard m.bytes >= minimumBytes, m.modified < cutoff else { continue }
-            if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+            if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                 result.items.append(item)
             }
         }
@@ -433,7 +449,7 @@ public struct ScreenCaptureScanner: CleanupScanner {
                 let name = (entry as NSString).lastPathComponent.lowercased()
                 guard Self.extensions.contains((entry as NSString).pathExtension.lowercased()),
                       Self.prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-                if let item = ctx.makeItem(path: entry, category: category, into: &result.skipped) {
+                if let item = ctx.makeItem(path: entry, category: category, into: &result) {
                     result.items.append(item)
                 }
             }

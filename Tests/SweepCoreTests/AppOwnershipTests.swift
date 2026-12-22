@@ -308,3 +308,43 @@ struct OverlapTests {
         #expect(out[1].items.isEmpty)
     }
 }
+
+@Suite("Not the user's, and developer caches")
+struct OwnershipAndDeveloperTests {
+
+    @Test("Items owned by someone else are hidden and counted")
+    func otherUsers() async {
+        let f = Fixture()
+        f.file("Library/Caches/com.other.app/blob.bin", bytes: 3_000_000)
+        var ctx = f.context()
+        ctx.userID = getuid() + 1
+        let result = await CacheScanner().scan(ctx)
+        #expect(result.items.isEmpty)
+        #expect(result.hiddenCount == 1 && result.hiddenBytes >= 3_000_000)
+    }
+
+    @Test("Items macOS restricts are not offered")
+    func restricted() {
+        let ctx = Fixture().context()
+        func meta(_ flags: UInt32) -> FS.Meta {
+            FS.Meta(isDirectory: true, isSymlink: false, bytes: 0, modified: Date(), deviceID: 1,
+                    inode: 1, owner: getuid(), linkCount: 1, flags: flags)
+        }
+        #expect(ctx.mayOffer(meta(0)))
+        #expect(!ctx.mayOffer(meta(0x0008_0000)))
+    }
+
+    @Test("Every cache the app cache scanner leaves to the developer scanner is listed there")
+    func developerCaches() async {
+        let f = Fixture()
+        for name in developerOwnedCacheNames {
+            f.file("Library/Caches/\(name)/blob.bin", bytes: 3_000_000)
+        }
+        let paths = await DeveloperJunkScanner().scan(f.context()).items.map(\.path)
+        #expect(Set(paths.map { ($0 as NSString).lastPathComponent }) == developerOwnedCacheNames)
+        #expect(await CacheScanner().scan(f.context()).items.isEmpty)
+
+        let open = await DeveloperJunkScanner().scan(f.context(running: RunningApps(bundleIDs: ["com.apple.dt.Xcode"])))
+        #expect(!open.items.contains { $0.path.hasSuffix("com.apple.dt.Xcode") })
+    }
+}

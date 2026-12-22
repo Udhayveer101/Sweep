@@ -10,6 +10,8 @@ public struct ScanContext: Sendable {
     /// Set when the caller gave no list, so the scan builds one itself, off the main actor.
     let catalog: (@Sendable (String) -> InstalledApps)?
     public let now: Date
+    /// Whose files may be offered.
+    public var userID = getuid()
     public let limits: FS.WalkLimits
     /// Reads macOS usage metadata. Injected so tests can construct contexts without Spotlight.
     public let metadata: MetadataReader
