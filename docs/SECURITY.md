@@ -5,7 +5,7 @@ hostile and that its own scan results are stale by the time they are acted on.
 
 ## Guarantees
 
-These are enforced in `SafetyEngine.eligibility`, which the executor calls again for every item
+These are enforced by `SafetyEngine`, and the executor checks them again for every item
 immediately before touching it. Each has a test.
 
 1. **Nothing outside `$HOME` is eligible.** Not by traversal, not by `..`, not by symlink, not
@@ -18,10 +18,11 @@ immediately before touching it. Each has a test.
    folder is not treated as home-scope.
 5. **The immutable protection list cannot be overridden**, including by the user.
 6. **Data belonging to a running application is refused**, checked at scan and again at delete.
-7. **Only `.safe` items are ever deleted.** `.review`, `.unknown` and `.protected` are refused
-   by the executor even if a caller explicitly asks.
-8. **Deletion is Trash-first** unless the user opts into permanent deletion in Settings. Items
-   already in the Trash are the sole exception, because emptying the Trash has no other meaning.
+7. **Protected and unknown items are never removed**, even if a caller explicitly asks. Only safe
+   items arrive ticked; review items are removed only if you tick them; items shown for information
+   are refused.
+8. **Removal goes to the Trash.** Only items already in `~/.Trash` are deleted permanently,
+   because emptying the Trash has no other meaning, and never one synced to other devices.
 
 ## Threat model and mitigations
 
@@ -29,10 +30,10 @@ immediately before touching it. Each has a test.
 |---|---|
 | Symlink escape (`~/Library/Caches/x → /etc`) | Lexical symlink detection before normalization; refused, tested |
 | Symlink loop | Traversal never follows links at all; loop is impossible |
-| TOCTOU: item changes between scan and delete | Full re-validation: eligibility, existence, symlink status, and modification date |
+| TOCTOU: item changes between scan and delete | Full re-validation: path rules, existence, symlink status, locks, and a new walk of the whole tree compared with what the scan saw |
 | TOCTOU: item replaced by a symlink after scanning | `lstat`-based checks, re-run at delete time |
 | Path traversal via crafted filenames | Paths are normalized and component-checked; never passed to a shell |
-| Malicious deep nesting | Depth cap (24) with the skip recorded |
+| Malicious deep nesting | Scan walks stop at depth 24 and record the skip; the check before removal has no depth cap |
 | Directory with millions of entries | Entry budget (400k) checked per entry, not per directory |
 | Mount point inside home | Device-ID comparison against the home volume |
 | Files vanishing mid-scan | Recorded as skips; never fatal |
@@ -41,17 +42,13 @@ immediately before touching it. Each has a test.
 | Two scanners claiming the same bytes | Structural dedup, including nested paths |
 | A scanner crashing or hanging the whole run | Per-scanner failure isolation; partial results are reported as partial |
 | Privilege escalation | No privileged code exists: no helper, no XPC, no elevation |
-| Data exfiltration | The only outbound request is the definition fetch: HTTPS-only, same-host redirects, size-capped, no cookies or credentials. Nothing about the user's files is ever sent |
+| Data exfiltration | Outbound requests are the daily release check and update download, Apple's revocation and notarization lookups, and the definition fetch (HTTPS only, same-host redirects, size-capped, no cookies). No file, name or path is sent |
 | History log leaking what was on the Mac | Local only, `0600`, never transmitted |
+| Crash during cleanup | Each move is written to a journal before it happens; the next launch offers Put Back for what moved |
 
 ## Deliberately not defended against
 
 - **An attacker who already has code execution as this user.** They do not need Sweep.
-- **Hardlinked files.** Removing one link of a multiply-linked file frees no space, so the
-  verified figure can overstate the true saving in that case. Rare in the scanned categories.
-- **A crash during cleanup.** Items already moved are in the Trash and recoverable through
-  Finder, but that interrupted run is not written to the history log, which is only recorded on
-  completion. Recovery is unaffected; only the record is lost.
 
 ## The malware scanner's own threat model
 
@@ -75,16 +72,17 @@ mitigations, on top of everything above.
 
 - **A signed, notarized, never-revoked, novel threat.** Suppression deliberately favours Apple's
   trust signals; this is the accepted cost of the false-positive record.
-- **Pre-existing infection at first run.** The trust baseline records what was already installed,
-  so anything already present is trusted. It is a false-positive control, not a completeness claim.
+- **Pre-existing infection at first run.** Unsigned or ad-hoc code already present when the trust
+  baseline is first recorded is trusted afterwards. It is a false-positive control, not a
+  completeness claim.
 - **Kernel or firmware compromise.** Out of scope for an unprivileged userspace scanner.
 
 ### Coverage the scanner deliberately does not have
 
-- **Login items (BTM)**: readable only via `sfltool dumpbtm`. The scanner runs **no subprocess in
-  the scan path**, which removes an entire class of injection risk from a component whose whole
-  job is reading untrusted files. That trade is deliberate, and the gap is stated rather than
-  papered over. The `.btm` archive is a private format and is not parsed.
+- **Login items (BTM)**: readable only via `sfltool dumpbtm`, and the `.btm` archive is a private
+  format that is not parsed. Sweep runs only a few fixed Apple tools (`spctl` and `csrutil` for
+  protection status, `launchctl` around quarantining a launch item), with argument lists, never a
+  shell, and never on the contents of a scanned file. The gap is stated rather than papered over.
 - **Archive interiors**: `.zip`, `.dmg` and `.pkg` files are examined as files, not expanded.
 - **Configuration profiles and `periodic` scripts**: declared in the model, not yet enumerated.
 
@@ -98,15 +96,19 @@ definitions age and unreadable locations alongside it rather than saying "you ar
 
 Least privilege throughout:
 
-- No entitlements are requested beyond what a normal app has, and no helper is installed. This
+- One Hardened Runtime exception, `com.apple.security.cs.allow-jit`, because YARA-X compiles
+  rules at scan time. No helper is installed. This
   survived the malware work on measured grounds: SIP restricts root, TCC restricts root, and
   `task_for_pid` still fails, so a root helper would add a permanent local privilege-escalation
   target in exchange for very little reach.
 - The scanner reads machine-wide locations (`/Library` persistence) but writes nothing there;
   SIP-protected paths are refused with an explanation rather than attempted.
-- Networking exists for two things: fetching threat definitions, and asking GitHub's releases API
-  once a day whether a newer Sweep exists. Nothing about the user's files is ever transmitted: not
-  names, not paths, not hashes, not contents.
+- Networking exists for the release check and update download from GitHub, for asking Apple
+  whether a certificate or notarization has been revoked, and for fetching definitions when asked.
+  No file, name, path or content of the user's files is transmitted; Apple's lookups identify a
+  signed program by its certificate and code hash.
+- Sweep signs its settings, trust baseline, definitions and quarantine record with a key kept in
+  the Keychain, and does not take a file whose signature does not match on trust.
 - An update is installed only when the user clicks Update. The download must match its published
   SHA-256. The app inside must pass `codesign --verify --deep --strict`, carry a Developer ID
   Application signature of Sweep's own team (Apple anchor, Developer ID certificate fields and

@@ -2,6 +2,9 @@
 
 ## Local build
 
+Needs `brew install yara-x pkgconf`, and for a universal build `cargo-c` and the Rust target for
+the other processor (see `make-yara-universal.sh`). `SWEEP_NATIVE_ONLY=1` builds for this Mac only.
+
 ```bash
 ./make-app.sh release      # produces build/Sweep.app, ad-hoc signed
 ./make-dmg.sh              # produces build/Sweep-<version>.dmg and prints its SHA-256
@@ -36,19 +39,27 @@ A **Developer ID Application** certificate and its private key in the login keyc
 `security find-identity -v -p codesigning`; the identity string it prints is what `SWEEP_SIGN_ID`
 should be set to. An *Apple Development* certificate is not a substitute: the updater refuses it.
 
+## The one entitlement
+
+`Resources/Sweep.entitlements` holds `com.apple.security.cs.allow-jit`. The bundled YARA-X library
+compiles rule conditions at scan time, and without it the Hardened Runtime kills the app. File
+access is governed by TCC, not entitlements, and Sweep is not sandboxed.
+
+The bundle identifier is `com.sweep.app` and the signature is applied with a fixed identifier so
+the identity stays stable between local rebuilds.
+
 ## Versioning
 
 One source of truth: `CFBundleShortVersionString` (marketing) and `CFBundleVersion` (build) in
 `Resources/Info.plist`. `make-dmg.sh` reads the marketing version out of the built bundle, so
-the artifact name follows automatically, as in `Sweep-1.1.0.dmg`. The Git tag is `v` plus the same
-marketing version (`v1.0.1` for the 1.0.1 release), and the GitHub release is named `Sweep 1.0.1`.
-Bump the plist, rebuild, tag; nothing else carries a version number.
+the artifact name follows automatically, as `Sweep-<version>.dmg`. The Git tag is `v` plus the same
+marketing version, and the GitHub release is named `Sweep <version>`. Bump the plist, rebuild, tag.
+CI fails if `README.md` or `docs/` name a different DMG version or state a test count.
 
 The in-app updater reads this repository's release list, so a release must have:
 
 - a tag that is exactly `v` plus `CFBundleShortVersionString`, or installs will report the update as failed;
-- both `Sweep-<version>.dmg` and `Sweep-<version>.dmg.sha256` (written by `make-release.sh` after
-  stapling), or the release is ignored;
+- both `Sweep-<version>.dmg` and `Sweep-<version>.dmg.sha256` (both written by `make-release.sh`), or the release is ignored;
 - a public repository. The feed is read without credentials.
 
 ## Signing status
@@ -78,10 +89,8 @@ still expect the re-prompting.
 
 ## Known limitations
 
-- Scans cover the home folder only. System-level caches are out of scope by design.
-- A cleanup interrupted by a crash is recoverable from the Trash but is not written to the
-  history log (see `docs/SECURITY.md`).
-- Hardlinked files may cause the freed-space figure to overstate the real saving.
+- Cleaning is limited to the home folder. A few system locations are read and shown only, and
+  system-level caches are out of scope by design.
 - Scheduled and background cleaning are not implemented. The research flagged this as
   experimental and trust-risky; it is deliberately omitted rather than half-built.
 

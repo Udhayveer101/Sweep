@@ -17,6 +17,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A DMG name in the docs must carry the app's version, and test counts are not allowed
+      # there at all: both went stale before.
+      - name: Check documented versions and counts
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
+          stale=$(grep -rnoE 'Sweep-[0-9]+(\.[0-9]+)+\.dmg' README.md docs | grep -vF "Sweep-$version.dmg" || true)
+          counts=$(grep -rniE '[0-9]+ (tests|suites)' README.md docs || true)
+          if [ -n "$stale$counts" ]; then
+              printf '%s\n' "$stale" "$counts"
+              echo "error: the docs disagree with the code"
+              exit 1
+          fi
+
       # Package.swift finds the YARA-X C API through pkg-config, so both the header and the
       # library have to be installed before anything compiles.
       - name: Install YARA-X

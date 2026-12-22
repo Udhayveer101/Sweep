@@ -71,7 +71,7 @@ You can revoke it at any time in the same place.
 3. Review the results. **Only items Sweep considers safe are pre-selected.** Anything it is
    unsure about, and anything you created yourself, is listed but never ticked for you.
 4. Click any item to see exactly why Sweep flagged it.
-5. Click **Clean**. Items go to the Trash, not straight to deletion.
+5. Click **Clean…** and confirm. Items go to the Trash, not straight to deletion.
 6. If you change your mind, click **Put Back**, which restores everything from that cleanup.
 
 The only exception is emptying the Trash itself, which is permanent by nature. Sweep says so
@@ -79,17 +79,19 @@ before doing it.
 
 ## Uninstalling Sweep
 
-Drag `/Applications/Sweep.app` to the Trash. That is all, because Sweep installs no helper tool, no
-background agent, and no login item.
+Drag `/Applications/Sweep.app` to the Trash. Sweep installs no helper tool, no background agent,
+and no login item.
 
-To also remove its cleanup history:
+To also remove its data, first use **Put Back** on anything in quarantine that you want to keep:
+the quarantined files are inside this folder and go with it.
 
 ```bash
-rm -rf ~/Library/Application\ Support/Sweep
+rm -rf ~/Library/Application\ Support/Sweep ~/Library/Caches/com.sweep.app
 ```
 
-If you granted permissions, remove them under **System Settings → Privacy & Security** in the
-Files and Folders and Full Disk Access lists.
+Its signing keys are in Keychain Access under `com.sweep.app`. If you granted permissions, remove
+them under **System Settings → Privacy & Security** in the Files and Folders and Full Disk Access
+lists.
 
 ## Troubleshooting
 
@@ -115,6 +117,6 @@ signature, so macOS treats it as a new app. Releases keep the same Developer ID 
 Sweep lists each skipped item with the specific reason. Usually the file was in use, changed
 between the scan and the cleanup, or macOS denied access. Nothing was silently ignored.
 
-**Freed space looks smaller than the estimate**
-Items go to the Trash first, and the Trash still occupies disk space until it is emptied. The
-number Sweep shows is what it verified is actually gone.
+**Free space has not grown after a cleanup**
+Items go to the Trash, which still occupies disk space until it is emptied. Sweep calls that
+"moved to Trash", not "freed".

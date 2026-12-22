@@ -15,8 +15,9 @@ how confidently, and how old it is, all visible in one click.
 Only "safe" is ever pre-selected. Files you wrote yourself are found but never selected for you,
 and a match by name alone is never enough to pre-select a deletion.
 
-Deletions go to the Trash first, with a real way back. Nothing is removed permanently unless you
-opt in, and after a cleanup one button puts everything back. That button stays available.
+Everything goes to the Trash, and after a cleanup one button puts it back for as long as you stay
+on that screen. The one permanent removal is emptying items already in the Trash, which you have to
+tick yourself.
 
 Sweep never confuses "empty" with "blocked". A folder macOS refuses to let it read is reported as
 unreadable, not as empty.
@@ -25,11 +26,11 @@ It knows the difference between changed and used. Sweep reads the record macOS k
 been opened (LaunchServices) and treats a missing record as unknown, never as "never used".
 
 It tells you what it could not do. Skipped and failed items are listed one by one with a specific
-reason, and the headline "freed" figure is what verification confirmed is gone, not what was
-attempted.
+reason. The headline figure counts only what verification confirmed left its place, and says
+"moved to Trash", not "freed", for what is still in the Trash.
 
-No elevation, ever. Sweep touches only files inside your home folder. It installs no privileged
-helper, no launch agent, and no daemon.
+No elevation, ever. Sweep cleans only inside your home folder; a few system locations are read and
+shown, never removed. It installs no privileged helper, no launch agent, and no daemon.
 
 Nothing about your files leaves your Mac. The cleanup history is stored locally and is readable
 only by you.
@@ -67,15 +68,19 @@ are.
 It also shows what macOS has already done. XProtect removes malware silently and has no
 interface of its own, so Sweep reports its version and rule count.
 
-Threat definitions are downloaded periodically and matched on your Mac. Nothing about your files
-is sent anywhere: not names, not paths, not hashes, not contents.
+Matching happens on your Mac, against the XProtect rules macOS ships and whatever is in Sweep's
+definitions folder. **Update Definitions** fetches hash and certificate lists from abuse.ch, which
+require an access key that Sweep has no field for yet, so it reports them as needing one. Your
+files, their names and their paths are not sent anywhere. To check that a signature or notarization
+has not been revoked, Apple is asked about the signed program's certificate and code hash.
 
 ## Requirements
 
 macOS 14 or later, on Apple Silicon or Intel. Sweep links against system frameworks plus YARA-X
 (BSD-3-Clause), which is bundled inside the app, so there is nothing to install separately.
-Sweep uses the network for two things: fetching threat definitions, and asking GitHub once a day
-whether a newer release exists. An update is downloaded only when you click Update.
+Sweep uses the network to ask GitHub once a day whether a newer release exists (it is downloaded
+only when you click Update), to ask Apple about revoked certificates and notarization, and to fetch
+definitions when you click Update Definitions.
 
 Permissions: Sweep may ask for Desktop, Documents, and Downloads access. Full Disk Access is
 optional and only widens what macOS lets it see.
@@ -94,10 +99,15 @@ over them by hand once.
 
 ## Build from source
 
+Needs Xcode and `brew install yara-x pkgconf`.
+
 ```bash
-./make-app.sh release      # build/Sweep.app
-./make-dmg.sh              # build/Sweep-<version>.dmg
+SWEEP_NATIVE_ONLY=1 ./make-app.sh release   # build/Sweep.app for this Mac's processor
+./make-dmg.sh                               # build/Sweep-<version>.dmg
 ```
+
+Without `SWEEP_NATIVE_ONLY` the app is universal, which also needs `cargo-c` and the Rust target
+for the other processor (see `make-yara-universal.sh`).
 
 `make-app.sh` regenerates the icon from its source drawing on every build, so the shipped asset
 cannot drift from the code that defines it.
@@ -112,14 +122,14 @@ swift test
 ## Testing
 
 ```bash
-swift test                                   # 172 tests, 28 suites
+swift test
 ```
 
 The suites cover filesystem traversal, each scanner, the safety engine's refusal rules, the
 cleanup executor and its restore path, storage accounting, and the orchestrator. For the
 protection scanner they cover threat correlation, the trust baseline, quarantine and restore,
 candidate gating, persistence parsing, provenance, code-signature inspection, and how
-definitions are stored and migrated.
+definitions are stored and migrated. The updater's checks and swap are covered too.
 
 A live protection scan against your own Mac is opt-in, because what it finds depends on what you
 have installed:
@@ -142,14 +152,18 @@ SWEEP_PERF=1 swift test --filter Performance
 
 | Category | Where | Pre-selects? |
 |---|---|---|
-| App Caches | `~/Library/Caches` | Only if old, large, and its app is not running |
+| App Caches | `~/Library/Caches`, caches inside app containers and Electron apps | Only if old, large, and its app is not running |
 | Log Files | `~/Library/Logs` | Only if older than 14 days |
-| Trash | `~/.Trash` | Only items trashed over 30 days ago (removal is permanent) |
-| Developer Junk | DerivedData, npm, Gradle, Cargo, pip, CocoaPods, SwiftPM, Homebrew, pub, Yarn | Only if untouched for 7 days |
-| Old Installers | `.dmg`/`.pkg` in Downloads and Desktop | Only if older than 30 days |
-| Leftovers From Removed Apps | Application Support, Containers, Saved Application State | Only on an exact bundle-identifier match with the app absent |
-| Screenshots & Screen Recordings | Desktop, Downloads, Documents, Movies | Never |
+| Trash | `~/.Trash` | Never (removal is permanent) |
+| Developer Junk | DerivedData, simulator caches, npm, Gradle, Cargo, pip, CocoaPods, SwiftPM, Homebrew, pub, Yarn | Only if untouched for 7 days |
+| | Listed for you to decide: Xcode device support and archives, package and toolchain caches, model stores, Android images, unavailable simulators | Never |
+| Old Installers | `.dmg`, `.pkg`, `.mpkg`, `.xip`, `.iso` in Downloads and Desktop; device firmware in `~/Library/iTunes` | Only if older than 30 days, or superseded firmware |
+| Leftovers From Removed Apps | Application Support, Containers, Saved Application State, HTTPStorages, WebKit; startup items whose program is gone | Only on an exact bundle-identifier match with the app absent |
+| Screenshots & Screen Recordings | Desktop, Downloads, Documents, Movies, and your screenshot folder | Never |
 | Large & Unopened Files | Desktop, Downloads, Documents, Movies | Never |
+
+Some large stores, such as chat media, Docker data and simulator runtimes, are shown with how to
+clear them in their own app, and Sweep never removes them.
 
 `~/Music` and `~/Pictures` are deliberately not scanned. Music and Photos manage their contents,
 and walking them would make macOS prompt for media-library access Sweep does not need.
@@ -166,7 +180,7 @@ Every finding lands in one of four buckets, and the bucket decides what Sweep is
 | Verdict | Meaning | Pre-selected? |
 |---|---|---|
 | Safe to delete | Regenerable data, matched by a rule with corroborating evidence: age, size, and the owning app not running | Yes |
-| Your call | Real but plausibly wanted, such as your screenshots and large unopened files | No, listed only |
+| Your call | Real but plausibly wanted, such as your screenshots and large unopened files | No; removed only if you tick it |
 | Protected | Never eligible, and the list cannot be overridden, including by you | Never |
 | Unknown | Sweep could not gather enough evidence to judge | Never |
 
