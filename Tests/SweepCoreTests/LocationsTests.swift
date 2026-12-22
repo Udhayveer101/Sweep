@@ -258,4 +258,16 @@ struct LocationsTests {
         #expect(items.map(\.displayName) == ["com.gone.agent (program missing)"])
         #expect(items.allSatisfy { $0.category == .appLeftovers && $0.risk == .review && !$0.autoSelected })
     }
+
+    @Test("An old media library is one review item; a photo library is not offered")
+    func mediaLibrary() async {
+        let f = Fixture()
+        f.file("Movies/Cut.fcpbundle/event/clip.mov")
+        f.file("Movies/Family.photoslibrary/originals/a")
+        f.ageTree("Movies", age: 400 * days)
+        let items = await large(f).items
+        #expect(items.map(\.displayName) == ["Cut.fcpbundle"])
+        #expect(items.allSatisfy { $0.category == .largeOldFiles && $0.risk == .review && !$0.autoSelected })
+        #expect(items.first?.rationale.contains { $0.rule == "Media library" } == true)
+    }
 }

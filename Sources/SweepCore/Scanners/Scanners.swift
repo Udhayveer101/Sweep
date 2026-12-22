@@ -434,7 +434,7 @@ public struct LargeFileScanner: CleanupScanner {
         let ext = (dir as NSString).pathExtension.lowercased()
         if ext.isEmpty { return false }
         // Not every Mac has the app that declares these as packages.
-        if SafetyEngine.isMediaLibrary(dir) || SafetyEngine.isDataName(dir)
+        if SafetyEngine.isDataName(dir)
             || ["git", "backupbundle", "backupdb"].contains(ext) { return true }
         // A folder macOS cannot be asked about is left closed.
         return (try? URL(fileURLWithPath: dir).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? true
@@ -458,7 +458,14 @@ public struct LargeFileScanner: CleanupScanner {
             if Task.isCancelled { return }
             guard !FS.isSymlink(entry), let m = FS.meta(entry) else { continue }
             if m.isDirectory {
-                if !Self.isOneObject(entry) {
+                // A media or project library is offered whole, and nothing inside it is looked for.
+                if SafetyEngine.isMediaLibrary(entry) {
+                    if let item = ctx.makeItem(path: entry, category: category, into: &result),
+                       item.bytes >= minimumBytes, item.modified < cutoff,
+                       item.evidence?.lastUsed.map({ $0 < cutoff }) ?? true {
+                        result.items.append(item)
+                    }
+                } else if !Self.isOneObject(entry) {
                     walk(entry, depth: depth + 1, cutoff: cutoff, ctx: ctx, into: &result)
                 }
                 continue
