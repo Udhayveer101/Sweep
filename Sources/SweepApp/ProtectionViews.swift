@@ -138,9 +138,6 @@ struct ProtectionStatusRow: View {
         if !report.coverage.unreadable.isEmpty {
             parts.append("\(report.coverage.unreadable.count) location(s) not checked")
         }
-        if let partial = report.coverage.unchecked, !partial.isEmpty {
-            parts.append("\(partial.count) item(s) not fully checked")
-        }
         if let offline = report.coverage.revocationUnchecked {
             parts.append("\(offline) certificate(s) not checked for revocation")
         }
@@ -229,9 +226,6 @@ struct ProtectionSummary: View {
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
             text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
-        }
-        if let partial = report.coverage.unchecked, !partial.isEmpty {
-            text += " \(partial.count) item(s) could not be checked completely."
         }
         if let offline = report.coverage.revocationUnchecked {
             text += " Apple could not be asked whether \(offline) developer certificate(s) have been withdrawn, usually because this Mac is offline."

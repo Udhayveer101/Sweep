@@ -194,7 +194,7 @@ struct ProtectionRow: View {
     var body: some View {
         let protection = model.protection
         // Shown before and after a check: a changed file is not news that can wait for one.
-        ForEach(protection.tamperWarnings, id: \.self) { warning in
+        ForEach(protection.tamperWarnings + [protection.journalProblem].compactMap { $0 }, id: \.self) { warning in
             row {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                 Text(warning).fixedSize(horizontal: false, vertical: true)
@@ -1280,7 +1280,7 @@ struct FeedKeySection: View {
                 Button("Save Key", action: save)
                     .disabled(typed.isEmpty)
                 if model.protection.hasFeedKey {
-                    Button("Forget Saved Key") { model.protection.saveFeedKey("") }
+                    Button("Forget Saved Key") { store("") }
                 }
             }
             Text(model.protection.hasFeedKey
@@ -1295,7 +1295,16 @@ struct FeedKeySection: View {
 
     private func save() {
         guard !typed.isEmpty else { return }
-        if model.protection.saveFeedKey(typed) { key = "" }
+        store(typed)
+    }
+
+    private func store(_ value: String) {
+        guard model.protection.saveFeedKey(value) else { return }
+        key = ""
+        // An older copy still waiting in the settings file would be used after this one is gone.
+        guard model.settings.threatFeedAuthKey != nil else { return }
+        model.settings.threatFeedAuthKey = nil
+        model.saveSettings()
     }
 }
 

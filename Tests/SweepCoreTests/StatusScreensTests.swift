@@ -68,12 +68,14 @@ struct SystemProtectionTests {
         }
     }
 
-    private func report(cancelled: Bool = false,
+    private func report(cancelled: Bool = false, complete: Bool = true,
                         _ edit: (inout ScanCoverage) -> Void = { _ in }) -> MalwareReport {
         var coverage = ScanCoverage()
         edit(&coverage)
-        return MalwareReport(started: Date(), finished: Date(), findings: [], coverage: coverage,
-                             cancelled: cancelled, definitions: nil)
+        var report = MalwareReport(started: Date(), finished: Date(), findings: [], coverage: coverage,
+                                   cancelled: cancelled, definitions: nil)
+        report.cleanCDHashes = complete ? [] : nil
+        return report
     }
 
     private func rules(age: TimeInterval = 0, version: String? = "1", reason: String? = nil) -> XProtectStatus {
@@ -154,7 +156,11 @@ struct SystemProtectionTests {
         let cloud = report { $0.unchecked = ["/x"] }
         // The same shape a scan that ran out of time leaves behind.
         let partial = ProtectionVerdict.judge(report: cloud, system: allOn, xprotect: rules())
-        #expect(partial.level == .partial && partial.headline == "Some items were not fully checked")
+        #expect(partial.level == .partial && partial.headline == "Could not check everything")
+        #expect(partial.unchecked == ["1 item(s) in full"])
+        // Cut at the entry limit: nothing listed, but the scanner offers no clean hashes.
+        let capped = ProtectionVerdict.judge(report: report(complete: false), system: allOn, xprotect: rules())
+        #expect(capped.level == .partial && !capped.headline.contains("No known threats"))
         #expect(!ProtectionVerdict.judge(report: report(cancelled: true), system: allOn, xprotect: rules())
             .headline.contains("No known threats"))
     }

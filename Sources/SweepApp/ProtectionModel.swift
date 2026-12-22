@@ -257,7 +257,9 @@ final class ProtectionModel {
     @discardableResult
     func saveFeedKey(_ key: String) -> Bool {
         let saved = Integrity.app?.saveFeedKey(key) ?? false
-        feedKeyProblem = saved ? nil : "Sweep could not save the key in your Keychain. Enter it again."
+        feedKeyProblem = saved ? nil
+            : key.isEmpty ? "Sweep could not remove the key from your Keychain."
+            : "Sweep could not save the key in your Keychain. Enter it again."
         hasFeedKey = Integrity.app?.feedKey != nil
         return saved
     }
