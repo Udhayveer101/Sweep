@@ -75,7 +75,7 @@ struct UninstallerTests {
         return (mac, app)
     }
 
-    @Test("Lists the app and only its own files, ticking the app, caches, logs and saved state")
+    @Test("Lists the app and only its own files, ticking the app, caches and logs")
     func plan() {
         let (mac, app) = installed()
         let plan = mac.uninstaller.plan(app: app, runningApps: .none)
@@ -87,9 +87,7 @@ struct UninstallerTests {
             "Application Support/Tool", "Preferences/\(id).plist", "Containers/\(id)",
             "HTTPStorages/\(id).binarycookies",
         ])
-        #expect(mac.relative(plan.files.filter(\.autoSelected)) == [
-            "Caches/\(id)", "Logs/\(id)", "Saved Application State/\(id).savedState",
-        ])
+        #expect(mac.relative(plan.files.filter(\.autoSelected)) == ["Caches/\(id)", "Logs/\(id)"])
         #expect(plan.items.allSatisfy { !$0.rationale.isEmpty && $0.bytes > 0 })
         #expect(plan.leftBehind.map { ($0.path as NSString).lastPathComponent } == ["ABCDE12345.com.maker.Tool"])
         // The general gate stays shut.
@@ -123,6 +121,7 @@ struct UninstallerTests {
         let report = mac.run(plan, executor: executor)
         #expect(plan.appStayed(report))
         #expect(report.outcomes.first?.status == .failed)
+        #expect(report.outcomes.first?.reason == Uninstaller.appManagementReason)
         #expect(report.outcomes.dropFirst().allSatisfy { $0.status == .skipped })
         #expect(mac.exists("Application Support/Tool/notes"))
         #expect(mac.exists("Caches/\(id)/a"))
@@ -236,5 +235,42 @@ struct UninstallerTests {
         #expect(report.problems.isEmpty)
         #expect(!mac.exists("Caches/\(id)"))
         #expect(mac.exists("Application Support/Tool/notes"))
+    }
+
+    @Test("A login agent pointing at the app is named, and does not hide the leftovers once it is gone")
+    func loginAgent() throws {
+        let (mac, app) = installed()
+        let agent = mac.home.root + "/Library/LaunchAgents/\(id).plist"
+        mac.plist(agent, ["Label": id, "Program": app + "/Contents/MacOS/run"])
+        let plan = mac.uninstaller.plan(app: app, runningApps: .none)
+        #expect(plan.leftBehind.contains { $0.path == agent })
+        #expect(mac.relative(plan.files).contains("Application Support/Tool"))
+
+        let trashed = mac.home.dir(".Trash") + "/Tool.app"
+        try FileManager.default.moveItem(atPath: app, toPath: trashed)
+        let offer = try #require(mac.uninstaller.leftovers(ofTrashedApp: trashed, runningApps: .none))
+        #expect(mac.relative(offer.files).contains("Application Support/Tool"))
+        #expect(offer.leftBehind.contains { $0.path == agent })
+    }
+
+    @Test("A folder that cannot be read is named, never taken as empty")
+    func unreadable() throws {
+        let (mac, app) = installed()
+        let folder = mac.home.root + "/Library/Containers"
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        let plan = mac.uninstaller.plan(app: app, runningApps: .none)
+        #expect(plan.leftBehind.contains { $0.path == folder })
+    }
+
+    @Test("Another user's app falls back to Finder")
+    func notOwned() {
+        let (mac, app) = installed()
+        var uninstaller = mac.uninstaller
+        uninstaller.userID = getuid() + 1
+        let plan = uninstaller.plan(app: app, runningApps: .none)
+        #expect(plan.items.isEmpty)
+        #expect(plan.refusal != nil)
+        #expect(plan.showInFinder)
     }
 }

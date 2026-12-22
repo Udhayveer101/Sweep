@@ -41,6 +41,7 @@ public struct Uninstaller: Sendable {
     }
 
     static let vendorUninstallerReason = "Use the maker's own uninstaller for this one. It installs parts that Sweep does not remove."
+    static let appManagementReason = "macOS did not let Sweep move this app. Allow Sweep under System Settings › Privacy & Security › App Management, or move it to the Trash in Finder."
     private static let vendorPrefixes = ["com.adobe.", "com.docker.", "com.microsoft."]
     /// Folders several apps of one maker share. Never claimed as one app's own.
     private static let vendorFolders: Set<String> = [
@@ -80,6 +81,7 @@ public struct Uninstaller: Sendable {
         let app = measure(path, display: (path as NSString).lastPathComponent, id: id,
                           why: "The app itself.", ticked: true, exact: true)
         claim(bundle, ownIDs: ownIDs, others: others, doubt: installed.doubt, into: &found)
+        found.left += Self.startupItems(jobs.own)
         guard let app else {
             return refused("It contains something Sweep never removes. Move it to the Trash in Finder.", finder: true)
         }
@@ -107,9 +109,14 @@ public struct Uninstaller: Sendable {
         guard others.owner(id) == nil else { return nil }
         var found = Found()
         claim(bundle, ownIDs: ownIDs, others: others, doubt: installed.doubt, into: &found)
-        guard !found.files.isEmpty else { return nil }
+        found.left += Self.startupItems(jobs.own)
+        guard !found.files.isEmpty || found.unread else { return nil }
         return UninstallPlan(name: Self.appName(path), bundleID: id, app: nil, files: found.files,
                              leftBehind: found.left, refusal: nil, showInFinder: false, ownIDs: ownIDs)
+    }
+
+    private static func startupItems(_ plists: [String]) -> [UninstallPlan.LeftBehind] {
+        plists.map { .init(path: $0, reason: "A startup item of this app. Sweep does not remove it here.") }
     }
 
     // MARK: - Execute
@@ -135,8 +142,17 @@ public struct Uninstaller: Sendable {
                 ?? (InstalledApps.bundleID(atAppPath: item.path) == id ? nil : .changed)
         }
         executor.firstDecides = appPath != nil
-        return executor.run(items: (plan.app.map { [$0] } ?? []) + files,
-                            runningApps: runningApps, onEvent: onEvent)
+        var report = executor.run(items: (plan.app.map { [$0] } ?? []) + files, runningApps: runningApps) {
+            if case .finished = $0 { return }
+            onEvent($0)
+        }
+        if let app = report.outcomes.first, app.path == appPath, app.status == .failed,
+           app.reason == CleanupExecutor.explain(CocoaError(.fileWriteNoPermission)) {
+            report.outcomes[0] = ItemOutcome(path: app.path, displayName: app.displayName, category: app.category,
+                                             bytes: app.bytes, status: .failed, reason: Self.appManagementReason)
+        }
+        onEvent(.finished(report))
+        return report
     }
 
     private func isInstalled(_ id: String) -> Bool {
@@ -151,6 +167,7 @@ public struct Uninstaller: Sendable {
     private struct Found {
         var files: [Item] = []
         var left: [UninstallPlan.LeftBehind] = []
+        var unread = false
     }
 
     private struct Bundle {
@@ -215,9 +232,18 @@ public struct Uninstaller: Sendable {
             }
         }
 
-        func entries(_ folder: String) -> [(path: String, name: String)] {
-            guard case .success(let list) = FS.children(of: folder) else { return [] }
-            return list.sorted().map { ($0, ($0 as NSString).lastPathComponent.lowercased()) }
+        /// "Could not look" must never read as "nothing there".
+        func entries(_ folder: String, reported: Bool = true) -> [(path: String, name: String)] {
+            switch FS.children(of: folder) {
+            case .success(let list):
+                return list.sorted().map { ($0, ($0 as NSString).lastPathComponent.lowercased()) }
+            case .failure(let skip):
+                if reported, skip.reason != .vanished {
+                    found.left.append(.init(path: folder, reason: "Sweep could not look in here."))
+                    found.unread = true
+                }
+                return []
+            }
         }
 
         // Where, what comes after the identifier in the file name, whether it arrives ticked,
@@ -225,7 +251,7 @@ public struct Uninstaller: Sendable {
         let places: [(folder: String, suffixes: [String], ticked: Bool, data: Bool, names: Bool)] = [
             ("Caches", [""], true, false, true),
             ("Logs", [""], true, false, true),
-            ("Saved Application State", [".savedstate"], true, false, false),
+            ("Saved Application State", [".savedstate"], false, false, false),
             ("Application Support", [""], false, true, true),
             ("Application Scripts", [""], false, false, false),
             ("HTTPStorages", ["", ".binarycookies"], false, true, false),
@@ -240,7 +266,7 @@ public struct Uninstaller: Sendable {
                     byName(entry.path, entry.name, ticked: place.ticked, data: place.data)
                 } else if place.folder == "Application Support", FS.meta(entry.path)?.isDirectory == true {
                     // One level down: `Google/Chrome` for Google Chrome. The maker's folder itself stays.
-                    for child in entries(entry.path) {
+                    for child in entries(entry.path, reported: entry.name == maker) {
                         let joined = entry.name + " " + child.name
                         if ids.contains(child.name) {
                             add(child.path, exact: true, ticked: false, data: true)
@@ -291,7 +317,7 @@ public struct Uninstaller: Sendable {
         path.split(separator: "/").contains(".Trash")
     }
 
-    private func inventory(without app: String, listed: [String], jobs: [(label: String, program: String?)]) -> Others {
+    private func inventory(without app: String, listed: [String], jobs: [Job]) -> Others {
         let chosen = FS.normalize(app)
         let gone: @Sendable (String) -> Bool = {
             let path = FS.normalize($0)
@@ -317,7 +343,7 @@ public struct Uninstaller: Sendable {
             names.insert(Self.appName(found.path).lowercased())
         }
         for job in jobs {
-            ids[job.label.lowercased()] = job.label
+            ids[job.label.lowercased()] = job.plist
             if let program = job.program { helperNames.insert((program as NSString).lastPathComponent.lowercased()) }
         }
         return Others(apps: InstalledApps(bundleIDs: Set(ids.keys), names: names, helperNames: helperNames,
@@ -325,26 +351,38 @@ public struct Uninstaller: Sendable {
                       ids: ids)
     }
 
-    /// Background jobs, apart from the app's own. A system daemon of its own is a privileged helper.
-    private func jobs(of app: String, id: String)
-        -> (others: [(label: String, program: String?)], privileged: Bool) {
-        var others: [(label: String, program: String?)] = []
+    private struct Job {
+        var plist: String
+        var label: String
+        var program: String?
+    }
+
+    /// Background jobs: everyone else's, and the app's own startup items. A system daemon of its own
+    /// is a privileged helper.
+    private func jobs(of app: String, id: String) -> (others: [Job], own: [String], privileged: Bool) {
+        var others: [Job] = []
+        var own: [String] = []
         var privileged = false
+        let id = id.lowercased()
         for folder in catalog.launchdFolders {
             guard case .success(let entries) = FS.children(of: folder) else { continue }
             for entry in entries where entry.hasSuffix(".plist") {
                 guard let job = Self.plist(entry), let label = job["Label"] as? String else { continue }
                 let program = job["Program"] as? String ?? (job["ProgramArguments"] as? [String])?.first
-                let own = program.map { FS.isDescendant(FS.lexical($0), of: app) } == true
-                let daemon = folder.hasSuffix("/LaunchDaemons")
-                if daemon, own || label.lowercased().hasPrefix(id.lowercased() + ".") || label.lowercased() == id.lowercased() {
+                let inside = program.map { FS.isDescendant(FS.lexical($0), of: app) } == true
+                // What it starts is gone, so it keeps nothing installed. A disk that is away is not.
+                let dead = program.map { $0.hasPrefix("/") && !$0.hasPrefix("/Volumes/") && !FS.exists($0) } == true
+                let named = label.lowercased() == id || label.lowercased().hasPrefix(id + ".")
+                if folder.hasSuffix("/LaunchDaemons"), inside || named {
                     privileged = true
-                } else if !own {
-                    others.append((label, program))
+                } else if inside || (dead && named) {
+                    own.append(entry)
+                } else if !dead {
+                    others.append(Job(plist: entry, label: label, program: program))
                 }
             }
         }
-        return (others, privileged)
+        return (others, own, privileged)
     }
 
     private func needsVendorUninstaller(_ app: String, id: String) -> Bool {
