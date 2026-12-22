@@ -14,6 +14,14 @@ cd "$(dirname "$0")"
 : "${SWEEP_SIGN_ID:?Set SWEEP_SIGN_ID — see: security find-identity -v -p codesigning}"
 : "${SWEEP_NOTARY_PROFILE:?Set SWEEP_NOTARY_PROFILE — see: xcrun notarytool store-credentials}"
 
+# The updater only accepts a Developer ID signature and both architectures, so anything else would
+# publish an update nobody can install.
+case "$SWEEP_SIGN_ID" in
+    "Developer ID Application:"*) ;;
+    *) echo "error: SWEEP_SIGN_ID must be a \"Developer ID Application\" identity" >&2; exit 1 ;;
+esac
+unset SWEEP_NATIVE_ONLY
+
 APP="build/Sweep.app"
 
 echo "==> Building and signing"

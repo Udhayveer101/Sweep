@@ -12,9 +12,14 @@ cd "$(dirname "$0")"
 
 # Universal (arm64 + x86_64) so the same bundle runs on Apple Silicon and Intel Macs. The
 # YARA-X dylib has to be universal too, hence the helper and the pkg-config override.
-./make-yara-universal.sh
-export PKG_CONFIG_PATH="$PWD/build/yara-universal/lib/pkgconfig"
-ARCHS=(--arch arm64 --arch x86_64)
+# SWEEP_NATIVE_ONLY=1 skips that for CI and quick local builds; never use it for a release.
+if [ "${SWEEP_NATIVE_ONLY:-}" = "1" ]; then
+    ARCHS=(--arch "$(uname -m)")
+else
+    ./make-yara-universal.sh
+    export PKG_CONFIG_PATH="$PWD/build/yara-universal/lib/pkgconfig"
+    ARCHS=(--arch arm64 --arch x86_64)
+fi
 
 swift build -c "$CONFIG" "${ARCHS[@]}"
 # Regenerate the icon from SweepMark so the shipped asset can never drift from the source.
