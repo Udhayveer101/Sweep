@@ -116,7 +116,7 @@ struct ProtectionStatusRow: View {
     private func detail(_ report: MalwareReport, _ protection: ProtectionModel) -> String {
         var parts = ["\(report.coverage.artifactsExamined) program(s) checked"]
         if !report.coverage.unreadable.isEmpty {
-            parts.append("\(report.coverage.unreadable.count) location(s) unreadable")
+            parts.append("\(report.coverage.unreadable.count) location(s) not checked")
         }
         if let definitions = protection.definitions {
             parts.append(definitions.isStale() ? "definitions out of date" : "definitions current")
@@ -182,7 +182,7 @@ struct ProtectionSummary: View {
         var text = parts.joined(separator: "; ") + "."
         // "Could not look" must never read as "found nothing".
         if !report.coverage.unreadable.isEmpty {
-            text += " \(report.coverage.unreadable.count) location(s) could not be read, so those were not checked."
+            text += " \(report.coverage.unreadable.count) location(s) could not be checked: macOS would not let Sweep read them, or they are only in iCloud."
         }
         if report.cancelled { text += " The scan was stopped early, so this is a partial result." }
         return text
@@ -303,9 +303,23 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                if let problem = model.protection.journalProblem {
+                    Section("Quarantine") {
+                        Label(problem, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
+                }
                 if !model.protection.quarantined.isEmpty {
                     Section("Quarantined") {
                         ForEach(model.protection.quarantined) { entry in
+                            QuarantineRow(entry: entry)
+                        }
+                    }
+                }
+                if !model.protection.removed.isEmpty {
+                    Section("Moved to Trash") {
+                        ForEach(model.protection.removed) { entry in
                             QuarantineRow(entry: entry)
                         }
                     }
@@ -331,7 +345,7 @@ struct ProtectionDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and you can put any of them back from this window.")
+            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and your own startup items that run it are stopped. You can put any of them back from this window.")
         }
     }
 }
@@ -468,6 +482,8 @@ struct ThreatBadge: View {
 struct QuarantineRow: View {
     @Environment(AppModel.self) private var model
     let entry: QuarantineEntry
+    @State private var confirmingPutBack = false
+    @State private var confirmingTrash = false
 
     var body: some View {
         HStack {
@@ -478,17 +494,50 @@ struct QuarantineRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
-                     + (entry.detectionName.map { ": \($0)" } ?? ""))
+                Text(history)
                     .font(.callout)
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            Button("Put Back") { Task { await model.protection.restore(entry) } }
-            Button("Delete") { Task { await model.protection.discard(entry) } }
-                .foregroundStyle(.red)
+            Button("Put Back") {
+                // Something that no longer matches anything can go straight back, unless it
+                // starts by itself.
+                if !startsItself, model.protection.restorable.contains(where: { $0.id == entry.id }) {
+                    Task { await model.protection.restore(entry) }
+                } else {
+                    confirmingPutBack = true
+                }
+            }
+            if entry.removed == nil {
+                Button("Move to Trash") { confirmingTrash = true }
+                    .foregroundStyle(.red)
+            }
         }
         .padding(.vertical, 2)
+        .confirmationDialog("Put back \(entry.displayName)?", isPresented: $confirmingPutBack) {
+            Button("Put Back", role: .destructive) { Task { await model.protection.restore(entry) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(startsItself
+                 ? "Sweep flagged this. Putting it back lets it start automatically again."
+                 : "Sweep flagged this. Putting it back lets it run again.")
+        }
+        .confirmationDialog("Move \(entry.displayName) to the Trash?", isPresented: $confirmingTrash) {
+            Button("Move to Trash", role: .destructive) { Task { await model.protection.moveToTrash(entry) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It still cannot run from the Trash. You can put it back from this window until you empty the Trash.")
+        }
+    }
+
+    private var startsItself: Bool { entry.launchLabel != nil || entry.linked != nil }
+
+    private var history: String {
+        var text = "Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"
+        if let removed = entry.removed {
+            text += ", moved to Trash \(removed.formatted(.relative(presentation: .named)))"
+        }
+        return text + (entry.detectionName.map { ": \($0)" } ?? "")
     }
 }
 
@@ -514,6 +563,7 @@ struct OutcomeRow: View {
         switch outcome.status {
         case .quarantined: "shield.fill"
         case .restored: "arrow.uturn.backward.circle"
+        case .trashed: "trash"
         case .refused: "hand.raised"
         case .failed: "exclamationmark.triangle"
         case .needsRestart: "arrow.clockwise.circle"
@@ -522,7 +572,7 @@ struct OutcomeRow: View {
 
     private var tint: Color {
         switch outcome.status {
-        case .quarantined, .restored: .green
+        case .quarantined, .restored, .trashed: .green
         case .refused, .needsRestart: .orange
         case .failed: .red
         }
