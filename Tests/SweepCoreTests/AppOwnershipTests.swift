@@ -188,3 +188,123 @@ struct WeakMatchTests {
         #expect(report.hiddenBytes >= 6_000_000)
     }
 }
+
+@Suite("User data in leftovers")
+struct LeftoverDataTests {
+    private let clear = InstalledApps(bundleIDs: ["org.keeper.Keep"], names: ["keep"], lookup: lookup())
+
+    @Test("Databases, disks and wallets send a leftover to review")
+    func data() async {
+        let f = Fixture()
+        for (owner, extra) in [("com.gone.Base", "store.sqlite"), ("com.gone.Disk", "linux.vm/disk.bin"),
+                               ("com.gone.Coin", "wallet.dat"), ("com.gone.Plain", "blob.txt")] {
+            f.file("Library/Containers/\(owner)/Data/\(extra)", bytes: 2_000_000)
+            f.oldContainer(owner, owner: owner)
+        }
+        f.file("Library/Application Support/com.gone.solo.sqlite", bytes: 5_000_000, age: 400 * days)
+        let items = await f.leftovers(clear)
+        let risks = Dictionary(uniqueKeysWithValues: items.map { ($0.displayName, $0.risk) })
+        #expect(risks["com.gone.Base"] == .review)
+        #expect(risks["com.gone.Disk"] == .review)
+        #expect(risks["com.gone.Coin"] == .review)
+        #expect(risks["com.gone.Plain"] == .safe)
+        let solo = items.first { $0.displayName == "com.gone.solo.sqlite" }
+        #expect(solo?.rationale.contains { $0.rule == "Holds your data" } == true)
+    }
+
+    @Test("A leftover the walk could not finish is never safe")
+    func unfinished() async {
+        let f = Fixture()
+        f.file("Library/Containers/com.gone.Shut/Data/private/x.bin")
+        f.oldContainer("com.gone.Shut", owner: "com.gone.Shut")
+        let locked = f.root + "/Library/Containers/com.gone.Shut/Data/private"
+        chmod(locked, 0)
+        defer { chmod(locked, 0o755) }
+        let shut = await f.leftovers(clear)
+        #expect(shut.first?.risk == .review)
+    }
+
+    @Test("A cache with a database inside is still an ordinary cache")
+    func cachesKeepTheirRule() async {
+        let f = Fixture()
+        f.file("Library/Caches/com.other.app/Cache.db", bytes: 3_000_000)
+        f.ageTree("Library/Caches", age: 90 * days)
+        let items = await CacheScanner().scan(f.context()).items
+        #expect(items.first?.risk == .safe)
+    }
+}
+
+/// Reports fixed items, so overlap removal can be tested through the real orchestrator.
+private struct Fixed: CleanupScanner {
+    let category: SweepCategory
+    let items: [Item]
+    func scan(_ ctx: ScanContext) async -> CategoryResult { CategoryResult(category: category, items: items) }
+}
+
+private func item(_ category: SweepCategory, _ path: String, _ risk: Risk, bytes: Int64 = 10) -> Item {
+    Item(category: category, path: path, displayName: (path as NSString).lastPathComponent,
+         bytes: bytes, modified: Date(), risk: risk,
+         rationale: [Rationale(rule: "r", detail: "why \(risk.rawValue)")])
+}
+
+@Suite("Overlap removal")
+struct OverlapTests {
+    private func run(_ scanners: [Fixed]) async throws -> ScanReport {
+        try await ScanOrchestrator(scanners: scanners).scan(context: Fixture().context())
+    }
+
+    @Test("A safe parent takes its review child's verdict, in either scanner order")
+    func reviewChild() async throws {
+        let parent = Fixed(category: .userCaches, items: [item(.userCaches, "/h/a", .safe, bytes: 30)])
+        let child = Fixed(category: .userLogs, items: [item(.userLogs, "/h/a/b/c", .review)])
+        for order in [[parent, child], [child, parent]] {
+            let report = try await run(order)
+            #expect(report.allItems.map(\.path) == ["/h/a"])
+            #expect(report.allItems.first?.risk == .review)
+            #expect(report.allItems.first?.autoSelected == false)
+            #expect(report.totalBytes == 30)
+        }
+    }
+
+    @Test("A parent holding something protected is not offered")
+    func protectedChild() {
+        let out = ScanOrchestrator.deduplicate([
+            CategoryResult(category: .userLogs, items: [item(.userLogs, "/h/a/keys", .protected)]),
+            CategoryResult(category: .userCaches, items: [item(.userCaches, "/h/a", .safe, bytes: 30)]),
+        ])
+        #expect(out.allSatisfy { $0.items.isEmpty })
+        #expect(out[1].hiddenCount == 1 && out[1].hiddenBytes == 30)
+    }
+
+    @Test("A real folder holding a Photos library or keys is not offered")
+    func realProtectedChild() async {
+        let f = Fixture()
+        f.file("Library/Caches/com.other.a/Old.photoslibrary/x", bytes: 3_000_000)
+        f.file("Library/Caches/com.other.b/.ssh/id", bytes: 3_000_000)
+        f.ageTree("Library/Caches", age: 90 * days)
+        let result = await CacheScanner().scan(f.context())
+        #expect(result.items.isEmpty)
+    }
+
+    @Test("What must never be pre-ticked stays so through its parent, and siblings are not children")
+    func neverPreselected() async throws {
+        let report = try await run([
+            Fixed(category: .userCaches, items: [item(.userCaches, "/h/a", .safe), item(.userCaches, "/h/b", .safe)]),
+            Fixed(category: .trash, items: [item(.trash, "/h/a/old", .safe)]),
+            Fixed(category: .userLogs, items: [item(.userLogs, "/h/b-x", .review)]),
+        ])
+        let risks = Dictionary(uniqueKeysWithValues: report.allItems.map { ($0.path, $0.risk) })
+        #expect(risks == ["/h/a": .review, "/h/b": .safe, "/h/b-x": .review])
+    }
+
+    @Test("The same file in two categories keeps the first one's verdict")
+    func samePath() {
+        let out = ScanOrchestrator.deduplicate([
+            CategoryResult(category: .staleInstallers, items: [item(.staleInstallers, "/h/x.dmg", .safe)]),
+            CategoryResult(category: .largeOldFiles, items: [item(.largeOldFiles, "/h/x.dmg", .review)]),
+        ])
+        // "Your own file" is that category's rule, not something found wrong with the installer.
+        #expect(out[0].items.first?.risk == .safe)
+        #expect(out[1].items.isEmpty)
+    }
+}

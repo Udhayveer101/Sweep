@@ -42,7 +42,7 @@ public enum SweepCategory: String, Codable, Sendable, CaseIterable, Hashable {
         case .staleInstallers:
             "Installer files kept after the software was installed. The installed app is unaffected."
         case .appLeftovers:
-            "Support files whose owning app is no longer installed. Reinstalling the app recreates them."
+            "Support files whose owning app Sweep could not find. Some hold your own data, which reinstalling does not bring back."
         case .largeOldFiles:
             "Your own files. Nothing here is selected for you. Review each one."
         case .screenRecordings:
