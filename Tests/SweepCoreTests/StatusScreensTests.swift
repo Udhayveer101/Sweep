@@ -55,3 +55,111 @@ struct ScanProgressListTests {
         #expect(progress.result(for: .trash) == nil)
     }
 }
+
+@Suite("macOS protection status")
+struct SystemProtectionTests {
+    private static let gatekeeperOn = CommandOutput(status: 0, text: "assessments enabled\n")
+    private static let sipOn = CommandOutput(status: 0, text: "System Integrity Protection status: enabled.\n")
+
+    private func check(_ spctl: CommandOutput?, _ csrutil: CommandOutput?) -> SystemProtection {
+        SystemProtection.check { path, arguments in
+            #expect(arguments == (path.hasSuffix("spctl") ? ["--status"] : ["status"]))
+            return path == "/usr/sbin/spctl" ? spctl : csrutil
+        }
+    }
+
+    private func report(cancelled: Bool = false,
+                        _ edit: (inout ScanCoverage) -> Void = { _ in }) -> MalwareReport {
+        var coverage = ScanCoverage()
+        edit(&coverage)
+        return MalwareReport(started: Date(), finished: Date(), findings: [], coverage: coverage,
+                             cancelled: cancelled, definitions: nil)
+    }
+
+    private func rules(age: TimeInterval = 0, version: String? = "1", reason: String? = nil) -> XProtectStatus {
+        XProtectStatus(rulesVersion: version, rulesUpdated: Date().addingTimeInterval(-age), ruleCount: 5,
+                       blockedExtensions: [:], remediatorPresent: true, unavailableReason: reason)
+    }
+
+    private var allOn: SystemProtection { check(Self.gatekeeperOn, Self.sipOn) }
+
+    @Test("Only an exact answer counts as on or off")
+    func parsing() {
+        #expect(allOn == SystemProtection(gatekeeper: .on, integrity: .on))
+        let off = check(CommandOutput(status: 1, text: "assessments disabled\n"),
+                        CommandOutput(status: 0, text: "System Integrity Protection status: disabled.\n"))
+        #expect(off == SystemProtection(gatekeeper: .off, integrity: .off))
+        let custom = """
+        System Integrity Protection status: unknown (Custom Configuration).
+
+        Configuration:
+            Apple Internal: enabled
+            Filesystem Protections: disabled
+        """
+        #expect(check(nil, CommandOutput(status: 0, text: custom)).integrity == .off)
+        for bad in [nil, CommandOutput(status: 0, text: ""), CommandOutput(status: 0, text: "enabled"),
+                    CommandOutput(status: 1, text: "assessments enabled\n"),
+                    CommandOutput(status: 1, text: "System Integrity Protection status: enabled.")] {
+            #expect(check(bad, bad) == SystemProtection(gatekeeper: .couldNotCheck, integrity: .couldNotCheck))
+        }
+    }
+
+    @Test("A command that hangs or cannot start gives no answer")
+    func timeBox() {
+        let started = Date()
+        #expect(SystemCommand.run("/bin/sleep", ["5"], timeout: 0.2) == nil)
+        #expect(Date().timeIntervalSince(started) < 4)
+        #expect(SystemCommand.run("/no/such/program", [], timeout: 1) == nil)
+        #expect(SystemCommand.run("/bin/echo", ["$HOME"], timeout: 5)?.text == "$HOME\n")
+    }
+
+    @Test("A protection that is off leads, and never shares the screen with the clean message")
+    func weakness() {
+        let sipOff = SystemProtection(gatekeeper: .on, integrity: .off)
+        let verdict = ProtectionVerdict.judge(report: report(), system: sipOff, xprotect: rules())
+        #expect(verdict.level == .warning)
+        #expect(verdict.headline == "System Integrity Protection is off or weakened")
+        let gatekeeper = SystemProtection(gatekeeper: .off, integrity: .on)
+        #expect(ProtectionVerdict.judge(report: report(), system: gatekeeper, xprotect: rules()).headline
+            == "Gatekeeper is off")
+        let stale = ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules(age: 61 * 86_400))
+        #expect(stale.headline == "XProtect's malware rules are out of date" && stale.level == .warning)
+    }
+
+    @Test("Nothing unanswered reads as fine")
+    func couldNotCheck() {
+        let verdicts = [
+            ProtectionVerdict.judge(report: report(), system: nil, xprotect: rules()),
+            ProtectionVerdict.judge(report: report(), system: check(nil, Self.sipOn), xprotect: rules()),
+            ProtectionVerdict.judge(report: report(), system: allOn, xprotect: nil),
+            ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules(version: nil)),
+            ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules(reason: "gone")),
+            ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules(), rulesFailed: true),
+            ProtectionVerdict.judge(report: report { $0.unreadable = [SkipRecord(path: "/x", reason: .permissionDenied)] },
+                                    system: allOn, xprotect: rules()),
+        ]
+        for verdict in verdicts {
+            #expect(!verdict.headline.contains("No known threats"))
+            #expect(verdict.level == .partial && !verdict.unchecked.isEmpty)
+        }
+        #expect(ProtectionVerdict.systemLines(nil, xprotect: nil).allSatisfy { $0.contains("could not check") })
+        #expect(rules(version: nil).summary.contains("could not check"))
+    }
+
+    @Test("All fine says what was checked and when; a partial check is not green")
+    func clean() {
+        let verdict = ProtectionVerdict.judge(report: report(), system: allOn, xprotect: rules())
+        #expect(verdict.level == .clean)
+        #expect(verdict.headline.hasPrefix("No known threats found by these checks on "))
+        let cloud = report { $0.unchecked = ["/x"] }
+        #expect(ProtectionVerdict.judge(report: cloud, system: allOn, xprotect: rules()).level == .partial)
+        #expect(!ProtectionVerdict.judge(report: report(cancelled: true), system: allOn, xprotect: rules())
+            .headline.contains("No known threats"))
+    }
+
+    @Test("Quarantining everything found does not turn the result clean")
+    func handled() {
+        let verdict = ProtectionVerdict.judge(report: report(), flagged: 2, system: allOn, xprotect: rules())
+        #expect(verdict.level == .warning && verdict.headline == "This check flagged 2 item(s)")
+    }
+}
