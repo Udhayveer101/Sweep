@@ -48,6 +48,10 @@ struct HomeView: View {
                     }
                     .reveal(1)
 
+                    if !model.recovered.isEmpty {
+                        RecoveryBanner()
+                    }
+
                     if model.fullDiskAccess == .denied {
                         PermissionBanner().reveal(2)
                     }
@@ -71,6 +75,62 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Shown after a cleanup was cut short, so what it had already moved is not lost track of.
+struct RecoveryBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Sweep was closed during a cleanup", systemImage: "exclamationmark.arrow.circlepath")
+                .font(.headline)
+            if let result = model.recoveredResult {
+                Text("Put \(result.restored.count) item(s) back.")
+                ForEach(result.failed, id: \.path) { failure in
+                    note("\((failure.path as NSString).lastPathComponent): \(failure.reason)")
+                }
+                Button("OK") { model.dismissRecovered() }
+            } else {
+                let restorable = model.recoveredRestorable
+                let deleted = model.recovered.filter { $0.status == .deleted }.count
+                let unsure = model.recovered.filter { $0.status == .failed }
+                if !restorable.isEmpty {
+                    Text("\(restorable.count) item(s) had already been moved to the Trash. You can put them back.")
+                    note(restorable.map(\.displayName).formatted(.list(type: .and)))
+                        .lineLimit(3)
+                } else if unsure.isEmpty && deleted == 0 {
+                    Text("It had already moved some items. Sweep could not find them in the Trash.")
+                }
+                if deleted > 0 {
+                    Text("\(deleted) item(s) that were in the Trash had already been deleted for good.")
+                }
+                ForEach(unsure) { outcome in
+                    note("\(outcome.displayName): \(outcome.reason ?? "Look for it in the Trash.")")
+                }
+                HStack {
+                    if model.isUndoing {
+                        ProgressView().controlSize(.small)
+                        Text("Putting things back…")
+                    } else {
+                        if !restorable.isEmpty {
+                            Button("Put Back") { model.putBackRecovered() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        Button(restorable.isEmpty ? "OK" : "Leave in Trash") { model.dismissRecovered() }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.secondary)
     }
 }
 
@@ -102,8 +162,7 @@ struct HistoryStrip: View {
 
     var body: some View {
         if let last = model.history.first {
-            let total = model.history.reduce(0) { $0 + $1.verifiedBytesFreed }
-            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(Format.bytes(last.verifiedBytesFreed)) freed. \(Format.bytes(total)) in total.",
+            Label("Last cleanup \(last.finished.formatted(.relative(presentation: .named))): \(last.sizePhrase). All cleanups: \(model.history.sizePhrase).",
                   systemImage: "clock.arrow.circlepath")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -286,6 +345,7 @@ struct CategorySidebar: View {
 struct CategoryRow: View {
     @Environment(AppModel.self) private var model
     let result: CategoryResult
+    @State private var confirmingTrash = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -293,7 +353,12 @@ struct CategoryRow: View {
             // than expanding the selection, which is the destructive direction to guess wrong.
             Button {
                 let state = model.selectionState(for: result.category)
-                model.setSelection(for: result.category, selected: state == false)
+                // Cleaning these deletes them for good, so ticking them all is asked about first.
+                if state == false && result.category == .trash {
+                    confirmingTrash = true
+                } else {
+                    model.setSelection(for: result.category, selected: state == false)
+                }
             } label: {
                 Image(systemName: checkboxSymbol)
                     .foregroundStyle(model.selectionState(for: result.category) == false
@@ -304,6 +369,14 @@ struct CategoryRow: View {
             .disabled(!result.items.contains(where: \.isSelectable))
             .help(selectionHelp)
             .accessibilityLabel("\(result.category.title): \(selectionHelp)")
+            .confirmationDialog("Select everything in the Trash?", isPresented: $confirmingTrash) {
+                Button("Select All", role: .destructive) {
+                    model.setSelection(for: result.category, selected: true)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Cleaning items that are already in the Trash deletes them for good. This cannot be undone.")
+            }
 
             Image(systemName: result.category.symbol)
                 .font(.title3)
@@ -660,6 +733,7 @@ struct DoneView: View {
                 Button("Done") { model.reset() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(model.canUndo ? nil : .defaultAction)
+                    .disabled(model.isUndoing)
             }
             .padding(16)
         }
@@ -670,8 +744,8 @@ struct DoneView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(report.cancelled ? "Cleanup stopped" : "Cleanup finished")
                 .font(.title2)
-            // The headline number is what verification confirmed is gone, not what was attempted.
-            Text("\(Format.bytes(report.verifiedBytesFreed)) freed, confirmed by re-checking each item after removal.")
+            // Only what a re-check confirmed had left its place is counted.
+            Text(model.undoResult.map { afterPutBack(report, $0) } ?? report.sizeSentence)
                 .foregroundStyle(.secondary)
             if !report.problems.isEmpty {
                 Text("\(report.problems.count) item(s) were left alone. Each one is listed below with the reason.")
@@ -679,6 +753,18 @@ struct DoneView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+extension DoneView {
+    /// Once Put Back has run, "moved to Trash" would no longer be true.
+    fileprivate func afterPutBack(_ report: CleanupReport, _ result: Restorer.Result) -> String {
+        let back = result.failed.isEmpty ? "What went to the Trash has been put back."
+            : "Some items could not be put back. Each one is listed below."
+        guard report.freedBytes > 0 else { return back }
+        let freed = CleanupReport.sizePhrase(moved: 0, freed: report.freedBytes,
+                                             upTo: report.sizeIsUpperBound == true)
+        return "\(freed). \(back)"
     }
 }
 
@@ -695,6 +781,11 @@ struct UndoBanner: View {
                         Text("\(( failure.path as NSString).lastPathComponent): \(failure.reason)")
                             .font(.callout).foregroundStyle(.secondary)
                     }
+                }
+            } else if model.isUndoing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Putting things back…").font(.headline)
                 }
             } else {
                 HStack {
@@ -731,7 +822,8 @@ struct ProblemList: View {
                         .foregroundStyle(outcome.status == .failed ? .red : .orange)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(outcome.displayName)
-                        Text(outcome.reason ?? "No reason recorded.")
+                        Text(outcome.inUseBy.flatMap(appName).map { "Quit \($0) to clean this." }
+                             ?? outcome.reason ?? "No reason recorded.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -740,6 +832,20 @@ struct ProblemList: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// The app a person can quit, or nil when `who` is a background process: then the plain
+    /// reason is shown. `inUseBy` is a bundle identifier, an app name or a process name.
+    private func appName(_ who: String) -> String? {
+        // An installed app keeps its name here after the user has quit it.
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: who) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        let running = NSWorkspace.shared.runningApplications.contains {
+            $0.activationPolicy != .prohibited
+                && ($0.localizedName == who || $0.bundleURL?.deletingPathExtension().lastPathComponent == who)
+        }
+        return running ? who : nil
     }
 }
 
@@ -871,7 +977,7 @@ struct HistoryView: View {
                     ForEach(model.history) { report in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.finished.formatted(date: .abbreviated, time: .shortened))
-                            Text("\(Format.bytes(report.verifiedBytesFreed)) freed · \(report.succeeded.count) removed · \(report.problems.count) left alone")
+                            Text("\(report.sizePhrase) · \(report.succeeded.count) removed · \(report.problems.count) left alone")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
