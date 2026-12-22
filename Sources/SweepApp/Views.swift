@@ -372,7 +372,7 @@ struct ResultsView: View {
             ResultsFooter(confirming: $confirming)
         }
         .confirmationDialog(confirmTitle, isPresented: $confirming) {
-            Button(trashCount == model.selectedItems.count ? "Delete Permanently" : "Clean",
+            Button(trashCount == model.selection.count ? "Delete Permanently" : "Clean",
                    role: .destructive) { model.runCleanup() }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -381,11 +381,11 @@ struct ResultsView: View {
     }
 
     private var confirmTitle: String {
-        "Clean \(model.selectedItems.count) item(s), \(Format.bytes(model.selectedBytes))?"
+        "Clean \(model.selection.count) item(s), \(Format.bytes(model.selectedBytes))?"
     }
 
     private var confirmMessage: String {
-        let others = model.selectedItems.count - trashCount
+        let others = model.selection.count - trashCount
         // The part that cannot be undone comes first.
         let permanent = trashCount > 0
             ? "\(trashCount) item(s) already in the Trash will be deleted for good. This cannot be undone. " : ""
@@ -394,7 +394,7 @@ struct ResultsView: View {
         return permanent + recoverable
     }
 
-    private var trashCount: Int { model.selectedItems.filter { $0.category == .trash }.count }
+    private var trashCount: Int { model.selection.trashCount }
 }
 
 struct EmptyResultsView: View {
@@ -769,7 +769,7 @@ struct ResultsFooter: View {
                     .font(.title2.weight(.semibold).monospacedDigit())
                     .contentTransition(.numericText())
                     .animation(.smooth(duration: 0.3), value: model.selectedBytes)
-                Text("\(model.selectedItems.count) item(s) selected" + extra)
+                Text("\(model.selection.count) item(s) selected" + extra)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -784,7 +784,7 @@ struct ResultsFooter: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(model.selectedItems.isEmpty || model.settingsNeedReview)
+            .disabled(model.selection.isEmpty || model.settingsNeedReview)
             .help(model.settingsNeedReview ? "Check your protected list first." : "")
         }
         .padding(16)

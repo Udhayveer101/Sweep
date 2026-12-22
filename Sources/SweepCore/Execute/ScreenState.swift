@@ -79,3 +79,35 @@ public final class Throttle: @unchecked Sendable {
         return true
     }
 }
+
+/// The ticked items with their totals kept up to date, so drawing the screen does not add up
+/// the whole list.
+public struct ItemSelection: Sendable, Equatable {
+    public private(set) var ids: Set<UUID> = []
+    public private(set) var bytes: Int64 = 0
+    /// Ticked items that sit in the Trash, which cleaning deletes for good.
+    public private(set) var trashCount = 0
+
+    public init() {}
+    public init(_ items: some Sequence<Item>) {
+        for item in items { set(item, to: true) }
+    }
+
+    public var count: Int { ids.count }
+    public var isEmpty: Bool { ids.isEmpty }
+    public func contains(_ id: UUID) -> Bool { ids.contains(id) }
+
+    /// An item that may not be cleaned cannot be ticked.
+    public mutating func set(_ item: Item, to selected: Bool) {
+        let sign: Int
+        if selected {
+            guard item.isSelectable, ids.insert(item.id).inserted else { return }
+            sign = 1
+        } else {
+            guard ids.remove(item.id) != nil else { return }
+            sign = -1
+        }
+        bytes += Int64(sign) * item.bytes
+        if item.category == .trash { trashCount += sign }
+    }
+}

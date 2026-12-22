@@ -71,6 +71,22 @@ struct ScreensTests {
         #expect(seen == [true, false, true])
     }
 
+    @Test("The running selection total follows every tick")
+    func selection() {
+        func item(_ bytes: Int64, _ category: SweepCategory = .userCaches, _ risk: Risk = .safe) -> Item {
+            Item(category: category, path: "/x/\(bytes)", displayName: "x", bytes: bytes,
+                 modified: Date(), risk: risk, rationale: [])
+        }
+        let a = item(10), b = item(5, .trash), unknown = item(100, .userCaches, .unknown)
+        var selection = ItemSelection([a, b, unknown])
+        #expect(selection.count == 2 && selection.bytes == 15 && selection.trashCount == 1)
+        selection.set(a, to: true)
+        #expect(selection.bytes == 15)
+        selection.set(b, to: false)
+        selection.set(b, to: false)
+        #expect(selection.bytes == 10 && selection.trashCount == 0 && !selection.contains(b.id))
+    }
+
     @Test("Hidden line appears only when something was hidden")
     func hidden() {
         var category = CategoryResult(category: .userCaches)

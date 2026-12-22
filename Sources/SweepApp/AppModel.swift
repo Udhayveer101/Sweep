@@ -19,7 +19,7 @@ final class AppModel {
     var phase: Phase = .idle
     var report: ScanReport?
     var cleanupReport: CleanupReport?
-    var selection: Set<UUID> = []
+    private(set) var selection = ItemSelection()
     var expandedCategory: SweepCategory?
     var scanningCategories: Set<SweepCategory> = []
     private(set) var scanProgress = ScanProgress()
@@ -70,7 +70,7 @@ final class AppModel {
     var selectedItems: [Item] {
         (report?.allItems ?? []).filter { selection.contains($0.id) }
     }
-    var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.bytes } }
+    var selectedBytes: Int64 { selection.bytes }
     var isBusy: Bool { phase == .scanning || phase == .cleaning || isUndoing }
 
     /// False while quitting to install an update would cut work off or take away Put Back.
@@ -171,7 +171,7 @@ final class AppModel {
         report = nil
         cleanupReport = nil
         undoResult = nil
-        selection = []
+        selection = ItemSelection()
         scanningCategories = []
         scanProgress = ScanProgress()
         errorMessage = nil
@@ -179,8 +179,10 @@ final class AppModel {
         let context = makeContext()
         // A result from a previous run must not survive into a scan that did not produce one.
         // A check the user started by itself is left alone either way.
+        // Faster while the user can see it; behind a hidden window it yields to other work.
+        let priority: TaskPriority = NSApp.occlusionState.contains(.visible) ? .userInitiated : .utility
         if settings.protectionEnabled {
-            protection.startScan()
+            protection.startScan(priority: priority)
         } else if !protection.isScanning {
             protection.clearResults()
         }
@@ -189,7 +191,7 @@ final class AppModel {
         let run = scanRun
         // A cancelled scan may still be unwinding, and the orchestrator takes one at a time.
         let previous = scanTask
-        scanTask = Task { [orchestrator] in
+        scanTask = Task(priority: priority) { [orchestrator] in
             await previous?.value
             do {
                 let report = try await orchestrator.scan(context: context) { event in
@@ -198,7 +200,7 @@ final class AppModel {
                 // A cancelled scan returns what it had, which must not appear as the results.
                 guard !Task.isCancelled, run == scanRun else { return }
                 self.report = report
-                selection = Set(report.allItems.filter(\.autoSelected).map(\.id))
+                selection = ItemSelection(report.allItems.filter(\.autoSelected))
                 expandedCategory = report.categories.first { !$0.items.isEmpty }?.category
                 phase = .results
             } catch {
@@ -248,20 +250,17 @@ final class AppModel {
     // MARK: - Selection
 
     func toggle(_ item: Item) {
-        guard item.isSelectable else { return }
-        if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
+        selection.set(item, to: !selection.contains(item.id))
     }
 
     func setSelection(for category: SweepCategory, selected: Bool) {
-        for item in items(in: category) where item.isSelectable {
-            if selected { selection.insert(item.id) } else { selection.remove(item.id) }
-        }
+        for item in items(in: category) { selection.set(item, to: selected) }
     }
 
-    func clearSelection() { selection = [] }
+    func clearSelection() { selection = ItemSelection() }
 
     func selectRecommended() {
-        selection = Set((report?.allItems ?? []).filter(\.autoSelected).map(\.id))
+        selection = ItemSelection((report?.allItems ?? []).filter(\.autoSelected))
     }
 
     func selectionState(for category: SweepCategory) -> Bool? {
@@ -274,7 +273,7 @@ final class AppModel {
     // MARK: - Cleanup
 
     func runCleanup() {
-        guard !isBusy, recoveryFinished, !settingsNeedReview, !selectedItems.isEmpty else { return }
+        guard !isBusy, recoveryFinished, !settingsNeedReview, !selection.isEmpty else { return }
         phase = .cleaning
         cleanupProgress = nil
         let items = selectedItems
@@ -436,7 +435,7 @@ final class AppModel {
         phase = .idle
         report = nil
         cleanupReport = nil
-        selection = []
+        selection = ItemSelection()
         undoResult = nil
         dismissUndo()
     }
