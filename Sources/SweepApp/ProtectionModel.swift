@@ -42,6 +42,10 @@ final class ProtectionModel {
     var restorable: [QuarantineEntry] = []
     var updating = false
     var updateProblems: [(feed: String, reason: String)] = []
+    /// A threat-feed key is saved and can be read. False means: ask for it.
+    private(set) var hasFeedKey = false
+    /// Set when the key the user typed could not be saved.
+    var feedKeyProblem: String?
     /// Set when Sweep's own signature no longer checks out. Shown before any verdict.
     var selfProblem: String?
     /// Set when rule sets failed to load, so the UI can say the scan was narrower than intended.
@@ -69,6 +73,7 @@ final class ProtectionModel {
         await checkSelf()
         xprotect = XProtectStatus.read()
         definitions = DefinitionsStore.load().version
+        hasFeedKey = Integrity.app?.feedKey != nil
         refreshWarnings()
         await refreshQuarantine()
     }
@@ -241,6 +246,15 @@ final class ProtectionModel {
 
     // MARK: - Definitions
 
+    /// Saves what was typed into the feed key field; an empty string forgets the key.
+    @discardableResult
+    func saveFeedKey(_ key: String) -> Bool {
+        let saved = Integrity.app?.saveFeedKey(key) ?? false
+        feedKeyProblem = saved ? nil : "Sweep could not save the key in your Keychain. Enter it again."
+        hasFeedKey = Integrity.app?.feedKey != nil
+        return saved
+    }
+
     /// Updates definitions, then re-checks quarantine against them.
     ///
     /// The re-check is the point: an item that no longer matches was a false positive, and it
@@ -249,7 +263,8 @@ final class ProtectionModel {
         updating = true
         defer { updating = false }
 
-        let updater = DefinitionsUpdater(authKey: authKey)
+        // `authKey` is a key still waiting in the settings file for the Keychain to take it.
+        let updater = DefinitionsUpdater(authKey: Integrity.app?.feedKey ?? authKey)
         let result = await updater.update()
         definitions = result.version
         updateProblems = result.problems

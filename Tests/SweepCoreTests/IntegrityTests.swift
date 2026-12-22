@@ -9,6 +9,9 @@ final class MemoryKeys: KeyProvider, @unchecked Sendable {
     /// A Keychain that refuses this copy of Sweep.
     let refusing: Bool
 
+    /// One that accepts a write and then does not give it back.
+    var forgetful = false
+
     init(refusing: Bool = false) { self.refusing = refusing }
 
     func read(_ name: String) -> SecretRead {
@@ -22,6 +25,7 @@ final class MemoryKeys: KeyProvider, @unchecked Sendable {
     func write(_ data: Data, _ name: String, replacing: Bool) -> Bool {
         lock.withLock {
             guard !refusing, replacing || items[name] == nil else { return false }
+            if forgetful { return true }
             items[name] = data
             return true
         }
@@ -448,5 +452,90 @@ struct IntegrityJournalTests {
         #expect(await store.restore(entry).status == .failed)
         #expect(await store.restore(entry, into: f.dir("Out")).status == .failed)
         #expect(FS.exists(precious))
+    }
+}
+
+@Suite("Integrity: threat-feed key")
+struct FeedKeyTests {
+    private func url(_ f: Fixture) -> URL { URL(fileURLWithPath: f.root + "/settings.json") }
+    private let old = #"{"protectedPaths":["/k"],"threatFeedAuthKey":"abc123"}"#
+
+    private func mode(_ url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int
+    }
+
+    @Test("Upgrading moves the key to the Keychain, out of both files, and updates still work")
+    func upgrade() async {
+        let f = Fixture("feed-upgrade")
+        let integrity = signing()
+        overwrite(url(f), old)
+        overwrite(Settings.lastGoodURL(for: url(f)), old)
+        let loaded = Settings.open(at: url(f), integrity: integrity)
+        #expect(integrity.feedKey == "abc123")
+        #expect(loaded.settings.threatFeedAuthKey == nil)
+        #expect(loaded.needsReview)
+        #expect(text(url(f)) == old, "nothing is rewritten before the list is confirmed")
+
+        #expect(loaded.settings.replaceUnreadable(at: url(f), integrity: integrity))
+        for file in [url(f), Settings.lastGoodURL(for: url(f))] {
+            #expect(!text(file).contains("abc123"))
+            #expect(mode(file) == 0o600)
+        }
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: f.root))?
+            .contains { $0.contains("unreadable") } == false, "no copy with the key is left behind")
+
+        let feed = Feed(name: "feed", kind: .sha256List, url: URL(string: "https://example.invalid/list")!,
+                        licence: "test", requiresAuthKey: true)
+        let report = await DefinitionsUpdater(directory: URL(fileURLWithPath: f.dir("defs")), feeds: [feed],
+                                              authKey: integrity.feedKey, session: StubProtocol.session(),
+                                              integrity: integrity).update()
+        #expect(report.changedAnything)
+    }
+
+    @Test("A signed settings file loses the key at once")
+    func signed() {
+        let f = Fixture("feed-signed")
+        let integrity = signing()
+        var settings = Settings()
+        settings.threatFeedAuthKey = "abc123"
+        #expect(settings.replaceUnreadable(at: url(f), integrity: integrity))
+        let loaded = Settings.open(at: url(f), integrity: integrity)
+        #expect(!loaded.needsReview)
+        #expect(integrity.feedKey == "abc123")
+        #expect(!text(url(f)).contains("abc123"))
+        #expect(!text(Settings.lastGoodURL(for: url(f))).contains("abc123"))
+        #expect(!Settings.open(at: url(f), integrity: integrity).needsReview)
+    }
+
+    @Test("A Keychain that will not take or give back the key leaves it in the settings")
+    func keychainFails() {
+        for refusing in [true, false] {
+            let f = Fixture("feed-fails")
+            let keys = MemoryKeys(refusing: refusing)
+            keys.forgetful = !refusing
+            overwrite(url(f), old)
+            let loaded = Settings.open(at: url(f), integrity: signing(keys))
+            #expect(loaded.settings.threatFeedAuthKey == "abc123")
+            #expect(signing(keys).feedKey == nil, "asked for again, no crash")
+        }
+    }
+
+    @Test("A key still in a file never replaces the one saved later, and an edited file's is not taken")
+    func precedence() {
+        let f = Fixture("feed-newer")
+        let integrity = signing()
+        #expect(integrity.saveFeedKey(" new \n"))
+        overwrite(url(f), old)
+        #expect(Settings.open(at: url(f), integrity: integrity).settings.threatFeedAuthKey == nil)
+        #expect(integrity.feedKey == "new")
+        #expect(integrity.saveFeedKey(""))
+        #expect(integrity.feedKey == nil)
+
+        let g = Fixture("feed-forged")
+        let other = signing()
+        #expect(Settings().replaceUnreadable(at: url(g), integrity: other))
+        for file in [url(g), Settings.lastGoodURL(for: url(g))] { overwrite(file, old) }
+        _ = Settings.open(at: url(g), integrity: other)
+        #expect(other.feedKey == nil)
     }
 }

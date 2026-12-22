@@ -68,6 +68,28 @@ public struct Integrity: Sendable {
         key.withUnsafeBytes { SHA256.hash(data: $0) }.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
+    // MARK: Threat-feed key
+
+    static let feedKeyName = "threat-feed-key"
+
+    /// The key the user supplied for the threat feeds. Nil when there is none, or this copy of
+    /// Sweep cannot read it: ask for it again.
+    public var feedKey: String? {
+        guard case .found(let data) = keys.read(Self.feedKeyName),
+              let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { return nil }
+        return key
+    }
+
+    /// True only once the Keychain gives it back. An empty string forgets it.
+    @discardableResult
+    public func saveFeedKey(_ key: String) -> Bool {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Never an empty item, which the Keychain may refuse.
+        let data = Data((key.isEmpty ? "\n" : key).utf8)
+        return keys.write(data, Self.feedKeyName, replacing: true) && keys.read(Self.feedKeyName) == .found(data)
+    }
+
     // MARK: Records
 
     /// `purpose` keeps a signature made for one kind of file from passing as another's.

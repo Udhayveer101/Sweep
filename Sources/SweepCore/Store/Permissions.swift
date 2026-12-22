@@ -69,6 +69,9 @@ public struct Settings: Codable, Sendable, Equatable {
     /// slower for a check most runs do not need. Persisted with the rest of Settings: the user
     /// should not have to re-choose this at every launch.
     public var protectionEnabled = false
+    /// Where 1.2 and earlier kept the threat-feed key. It now lives in the Keychain (see
+    /// `Integrity.feedKey`) and stays here only until it has been read back from there.
+    ///
     /// Access key for threat-definition feeds that require one. Optional: without it those
     /// feeds are reported as not configured rather than silently skipped, and the scanner
     /// still runs every layer that needs no network at all.
@@ -127,6 +130,27 @@ public struct Settings: Codable, Sendable, Equatable {
     /// copy stays in force and the user is asked to confirm the list. Nothing is signed until
     /// they do.
     public static func open(at url: URL, integrity: Integrity? = .app) -> Loaded {
+        var loaded = check(url, integrity)
+        if let integrity { moveFeedKey(&loaded, at: url, integrity: integrity) }
+        return loaded
+    }
+
+    /// Takes the feed key out of the settings once the Keychain has it. While the list awaits
+    /// confirmation the files stay as they are, and confirming writes them without the key.
+    private static func moveFeedKey(_ loaded: inout Loaded, at url: URL, integrity: Integrity) {
+        // A key from an edited file is not one the user gave.
+        guard let key = loaded.settings.threatFeedAuthKey, loaded.problem != changedProblem else { return }
+        switch integrity.keys.read(Integrity.feedKeyName) {
+        case .missing: guard key.isEmpty || integrity.saveFeedKey(key) else { return }
+        // What the Keychain holds was saved later than anything still in a file.
+        case .found: break
+        case .unreadable: return
+        }
+        loaded.settings.threatFeedAuthKey = nil
+        if !loaded.needsReview { loaded.settings.save(to: url, integrity: integrity) }
+    }
+
+    private static func check(_ url: URL, _ integrity: Integrity?) -> Loaded {
         let main = read(url, integrity)
         let good = read(lastGoodURL(for: url), integrity)
 
