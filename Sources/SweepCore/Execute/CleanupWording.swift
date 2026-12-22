@@ -71,12 +71,12 @@ extension CategoryResult {
 
 extension CategoryResult {
     /// Rows Sweep could clean. Shown-only rows are never counted among them.
-    public var removableCount: Int { items.count(where: \.isCounted) }
-    public var shownOnlyBytes: Int64 { items.reduce(0) { $0 + ($1.isCounted ? 0 : $1.bytes) } }
+    public var removableCount: Int { items.count(where: \.isSelectable) }
+    public var shownOnlyBytes: Int64 { items.reduce(0) { $0 + ($1.isSelectable ? 0 : $1.bytes) } }
 
     /// "+ 2 GB shown only", or nil. Without it a total could read zero above large rows.
     public var shownOnlyNote: String? {
-        items.allSatisfy(\.isCounted) ? nil : "+ \(Format.bytes(shownOnlyBytes)) shown only"
+        items.allSatisfy(\.isSelectable) ? nil : "+ \(Format.bytes(shownOnlyBytes)) shown only"
     }
 }
 
@@ -84,8 +84,8 @@ extension Item {
     /// Said on a row, and again before cleaning, for anything iCloud also holds.
     public static let everywhereNote = "Synced with iCloud: removes it on every device."
 
-    /// How to remove a shown-only row in the app that owns it.
-    public var shownOnlyHelp: String? { displayOnly == true ? rationale.first?.detail : nil }
+    /// Why a row has no checkbox, or how to remove it in the app that owns it.
+    public var shownOnlyHelp: String? { isSelectable ? nil : rationale.first?.detail }
 }
 
 extension ItemSelection {

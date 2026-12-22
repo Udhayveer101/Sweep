@@ -26,7 +26,9 @@ struct ShownOnlyWordingTests {
 
     @Test("A row Sweep cannot identify is left out of totals and noted beside them")
     func unknown() {
-        let odd = item("odd", 500).with(risk: .unknown, rationale: [], autoSelected: false)
+        let why = Rationale(rule: "Unattributed", detail: "Sweep will not act on it.")
+        let odd = item("odd", 500).with(risk: .unknown, rationale: [why], autoSelected: false)
+        #expect(!odd.isSelectable && odd.shownOnlyHelp == why.detail)
         let mixed = CategoryResult(category: .largeOldFiles, items: [item("a", 10), odd])
         #expect(mixed.totalBytes == 10 && mixed.removableCount == 1 && mixed.shownOnlyBytes == 500)
         #expect(mixed.shownOnlyNote != nil)

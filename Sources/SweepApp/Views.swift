@@ -763,15 +763,13 @@ struct ItemRow: View {
         let flagged = model.isFlagged(item)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if item.displayOnly == true || model.phase != .results {
+                if !item.isSelectable || model.phase != .results {
                     // Nothing to tick: Sweep never removes these, or the scan is not finished.
                     Color.clear.frame(width: 14, height: 14).accessibilityHidden(true)
                 } else {
                     Toggle("", isOn: Binding(get: { model.selection.contains(item.id) },
                                              set: { _ in model.toggle(item) }))
                         .labelsHidden()
-                        .disabled(!item.isSelectable)
-                        .help(item.isSelectable ? "" : "Sweep could not tell what this belongs to, so it will not remove it.")
                         .accessibilityLabel("Select \(item.displayName)")
                 }
 

@@ -28,9 +28,13 @@ struct ProtectionListsTests {
             #expect(ProtectionLists.remediatorLine(failed).hasSuffix("could not check."))
         }
         #expect(ProtectionLists.remediatorLine(log()).contains("no scans"))
-        #expect(ProtectionLists.remediatorLine(log("NoThreatDetected", "Success")).contains("2 result(s)"))
-        #expect(ProtectionLists.remediatorLine(log("NoThreatDetected", "ThreatDetected"))
-            .hasSuffix("ScannerThreatDetected reported ThreatDetected."))
+        #expect(ProtectionLists.remediatorLine(log("NoThreatDetected", "Success"))
+            .hasSuffix("NoThreatDetected: 1; Success from ScannerSuccess: 1."))
+        // A changed or redacted format must not read as "nothing ran".
+        let odd = #"{"eventMessage":"<private>"}"#
+        #expect(ProtectionLists.remediatorLine(CommandOutput(status: 0, text: odd)).hasSuffix("could not check."))
+        let some = log("NoThreatDetected").text + "\n" + odd
+        #expect(ProtectionLists.remediatorLine(CommandOutput(status: 0, text: some)).hasSuffix("could not read: 1."))
     }
 
     @Test("Startup items are listed, with what could not be read counted")

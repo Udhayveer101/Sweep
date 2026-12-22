@@ -65,28 +65,33 @@ public struct ProtectionLists: Sendable, Equatable {
         #"subsystem == "com.apple.XProtectFramework.PluginAPI" AND category == "XPEvent.structured""#,
     ]
 
-    /// The two answers that mean a scan ran and reported nothing. Anything else is repeated as
-    /// written: Apple does not document these, so Sweep does not interpret them.
-    private static let quiet: Set<String> = ["NoThreatDetected", "Success"]
-
+    /// Statuses are counted as written: Apple does not document them, so Sweep does not say
+    /// which of them are good news. Anything but "NoThreatDetected" names its scanner.
     static func remediatorLine(_ output: CommandOutput?) -> String {
         let unknown = "XProtect Remediator log: could not check."
         guard let output, output.status == 0 else { return unknown }
-        var runs = 0
-        var reports = Set<String>()
+        var counts: [String: Int] = [:]
+        var unread = 0
         for text in output.text.split(whereSeparator: \.isNewline) {
-            guard let event = object(Data(text.utf8)), let message = event["eventMessage"] as? String,
-                  let body = object(Data(message.utf8)), let status = body["status_message"] as? String
+            guard let event = object(Data(text.utf8)), let message = event["eventMessage"] as? String
             else { continue }
-            runs += 1
-            if !quiet.contains(status) {
-                let scanner = (event["processImagePath"] as? String).map { ($0 as NSString).lastPathComponent }
-                reports.insert("\(scanner ?? "A scanner") reported \(status)")
+            guard let status = object(Data(message.utf8))?["status_message"] as? String else {
+                unread += 1
+                continue
             }
+            var label = status
+            if status != "NoThreatDetected" {
+                let scanner = (event["processImagePath"] as? String).map { ($0 as NSString).lastPathComponent }
+                label += " from " + (scanner ?? "a scanner")
+            }
+            counts[label, default: 0] += 1
         }
-        if runs == 0 { return "XProtect Remediator logged no scans in the last 7 days." }
-        if reports.isEmpty { return "XProtect Remediator logged \(runs) result(s) in the last 7 days, none reporting a threat." }
-        return "XProtect Remediator, last 7 days: " + reports.sorted().joined(separator: "; ") + "."
+        if counts.isEmpty {
+            return unread > 0 ? unknown : "XProtect Remediator logged no scans in the last 7 days."
+        }
+        var parts = counts.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
+        if unread > 0 { parts.append("could not read: \(unread)") }
+        return "XProtect Remediator results, last 7 days. " + parts.joined(separator: "; ") + "."
     }
 
     private static func object(_ data: Data) -> [String: Any]? {

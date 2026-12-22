@@ -57,6 +57,7 @@ final class ProtectionModel {
     var browserExtensions: [BrowserExtension] = []
     /// What starts by itself, the update settings and the Remediator log. Nil until first asked.
     private(set) var lists: ProtectionLists?
+    private var readingLists = false
 
     /// Files are being moved into or out of quarantine right now.
     private var moving = false
@@ -112,6 +113,9 @@ final class ProtectionModel {
 
     /// Slow, mostly for the log, so asked only when the sheet is opened.
     func loadLists() async {
+        guard !readingLists else { return }
+        readingLists = true
+        defer { readingLists = false }
         lists = await Task.detached { ProtectionLists.read() }.value
     }
 

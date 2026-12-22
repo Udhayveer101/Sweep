@@ -173,8 +173,6 @@ public struct Item: Codable, Sendable, Identifiable, Hashable {
     /// Whether the user may tick this at all. The executor refuses the same, so ticking one could
     /// only ever produce a total that is never cleaned.
     public var isSelectable: Bool { risk != .protected && risk != .unknown && displayOnly != true }
-    /// Whether it belongs in a total. What can never be cleaned is noted beside it instead.
-    public var isCounted: Bool { risk != .unknown && displayOnly != true }
 
     public func with(risk: Risk, rationale: [Rationale], autoSelected: Bool) -> Item {
         Item(id: id, category: category, path: path, displayName: displayName, bytes: bytes,
@@ -235,7 +233,7 @@ public struct CategoryResult: Sendable, Identifiable {
     public var wasBlocked: Bool { !unreadableRoots.isEmpty }
 
     /// What could be cleaned, so rows that are only shown do not count.
-    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.isCounted ? $1.bytes : 0) } }
+    public var totalBytes: Int64 { items.reduce(0) { $0 + ($1.isSelectable ? $1.bytes : 0) } }
     public var selectedBytes: Int64 { items.filter(\.autoSelected).reduce(0) { $0 + $1.bytes } }
 }
 

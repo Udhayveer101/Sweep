@@ -130,7 +130,7 @@ public enum StorageCoverage {
             macOSCategory: "Developer",
             level: .partial,
             sweepCategories: [.developerJunk],
-            explanation: "Sweep covers build products and package caches, and lists large developer downloads and old simulators for you to choose. Simulator runtimes are shown but never removed. It does not count source code or SDKs."),
+            explanation: "Sweep covers build products and package caches, and lists large developer downloads and old simulators for you to choose. Simulator runtimes are shown but never removed. It does not count your source code."),
         CoverageEntry(
             macOSCategory: "Documents",
             level: .partial,
