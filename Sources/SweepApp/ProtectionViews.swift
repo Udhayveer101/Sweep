@@ -398,6 +398,7 @@ struct ProtectionDetailView: View {
                         }
                     }
                 }
+                ProtectionListSections()
                 if let problem = model.protection.journalProblem {
                     Section("Quarantine") {
                         Label(problem, systemImage: "exclamationmark.triangle")
@@ -426,6 +427,7 @@ struct ProtectionDetailView: View {
             ProtectionFooter(confirming: $confirming)
         }
         .frame(minWidth: 680, minHeight: 480)
+        .task { await model.protection.loadLists() }
         .confirmationDialog("Quarantine \(model.protection.selectedFindings.count) item(s)?",
                             isPresented: $confirming) {
             Button("Move to Quarantine", role: .destructive) {
@@ -434,6 +436,44 @@ struct ProtectionDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Nothing is deleted. Each item is moved somewhere it cannot run, and your own startup items that run it are stopped. You can put any of them back from this window.")
+        }
+    }
+}
+
+/// What starts by itself, the update settings and the Remediator log.
+struct ProtectionListSections: View {
+    @Environment(AppModel.self) private var model
+    @State private var expanded = false
+
+    var body: some View {
+        if let lists = model.protection.lists {
+            Section("macOS updates and scans") {
+                ForEach(lists.updates, id: \.self) { Text($0).font(.callout) }
+                Text(lists.remediator).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Runs automatically") {
+                if lists.unreadableStartup > 0 {
+                    Text("Could not check \(lists.unreadableStartup) startup location(s).")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                DisclosureGroup("\(lists.startsItself.count) startup item(s) found", isExpanded: $expanded) {
+                    ForEach(lists.startsItself) { item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(item.name) · \(item.how)").font(.callout)
+                            Text(item.path).font(.callout).foregroundStyle(.tertiary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        } else {
+            Section("Runs automatically") {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading startup items, update settings and logs…").font(.callout)
+                }
+            }
         }
     }
 }

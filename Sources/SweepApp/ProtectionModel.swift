@@ -55,6 +55,8 @@ final class ProtectionModel {
     /// Browser extensions found on this Mac. Inventory only — Sweep reaches no verdict about
     /// these, it shows the user what is installed and what each one asked for.
     var browserExtensions: [BrowserExtension] = []
+    /// What starts by itself, the update settings and the Remediator log. Nil until first asked.
+    private(set) var lists: ProtectionLists?
 
     /// Files are being moved into or out of quarantine right now.
     private var moving = false
@@ -106,6 +108,11 @@ final class ProtectionModel {
     func loadBrowserExtensions() async {
         let found = await Task.detached { BrowserExtensionInventory().enumerate() }.value
         browserExtensions = found.extensions
+    }
+
+    /// Slow, mostly for the log, so asked only when the sheet is opened.
+    func loadLists() async {
+        lists = await Task.detached { ProtectionLists.read() }.value
     }
 
     // MARK: - Scanning
