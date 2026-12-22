@@ -345,7 +345,7 @@ struct ProtectionDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and you can put any of them back from this window.")
+            Text("Nothing is deleted. Each item is moved somewhere it cannot run, and anything that starts it automatically is stopped. You can put any of them back from this window.")
         }
     }
 }
@@ -500,8 +500,9 @@ struct QuarantineRow: View {
             }
             Spacer()
             Button("Put Back") {
-                // Something that no longer matches anything can go straight back.
-                if model.protection.restorable.contains(where: { $0.id == entry.id }) {
+                // Something that no longer matches anything can go straight back, unless it
+                // starts by itself.
+                if !startsItself, model.protection.restorable.contains(where: { $0.id == entry.id }) {
                     Task { await model.protection.restore(entry) }
                 } else {
                     confirmingPutBack = true
@@ -517,7 +518,9 @@ struct QuarantineRow: View {
             Button("Put Back", role: .destructive) { Task { await model.protection.restore(entry) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Sweep flagged this. Putting it back lets it run again.")
+            Text(startsItself
+                 ? "Sweep flagged this. Putting it back lets it start automatically again."
+                 : "Sweep flagged this. Putting it back lets it run again.")
         }
         .confirmationDialog("Move \(entry.displayName) to the Trash?", isPresented: $confirmingTrash) {
             Button("Move to Trash", role: .destructive) { Task { await model.protection.moveToTrash(entry) } }
@@ -526,6 +529,8 @@ struct QuarantineRow: View {
             Text("It still cannot run from the Trash. You can put it back from this window until you empty the Trash.")
         }
     }
+
+    private var startsItself: Bool { entry.launchLabel != nil || entry.linked != nil }
 
     private var history: String {
         var text = "Quarantined \(entry.quarantined.formatted(.relative(presentation: .named)))"

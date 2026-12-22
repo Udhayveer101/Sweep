@@ -235,3 +235,154 @@ struct QuarantineSafetyTests {
         #expect(await store.recheck(with: DefinitionsStore(), engine: nil).isEmpty)
     }
 }
+
+/// Records what would have been asked of `launchctl`, and what was running.
+private final class Launch: @unchecked Sendable {
+    var calls: [[String]] = []
+    var running: [ProcessInventory.Process] = []
+}
+
+@Suite("Quarantine: startup items")
+struct QuarantineStartupTests {
+
+    private func store(_ f: Fixture, _ launch: Launch) -> QuarantineStore {
+        QuarantineStore(directory: URL(fileURLWithPath: f.root + "/q"), trash: { $0 }, home: f.root,
+                        launchctl: { launch.calls.append($0); return 0 },
+                        processes: { launch.running })
+    }
+
+    private func agent(_ f: Fixture, _ name: String = "bad", program: String, label: String = "com.bad.agent",
+                       directory: String = "Library/LaunchAgents") throws -> PersistenceEntry {
+        let path = f.dir(directory) + "/\(name).plist"
+        try PropertyListSerialization.data(fromPropertyList: ["Label": label, "ProgramArguments": [program]],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: path))
+        return try #require(PersistenceEnumerator(home: f.root).parseLaunchd(path: path, mechanism: .launchAgent))
+    }
+
+    private func finding(_ path: String, _ entry: PersistenceEntry, pid: Int32? = nil) -> Finding {
+        Finding(path: path, displayName: (path as NSString).lastPathComponent, bytes: 1,
+                threat: .suspicious, confidence: .medium, signals: entry.signals(),
+                sha256: SHA256Digest.hex(ofFileAt: path),
+                cdhash: CodeSignatureInspector.inspect(path: path).cdhash,
+                persistence: entry, runningPID: pid)
+    }
+
+    @Test("A startup item is unloaded and moved with its program, and both come back")
+    func payloadAndPlist() async throws {
+        let f = Fixture("q-launch")
+        let program = f.file("payload.sh", bytes: 32)
+        chmod(program, 0o755)
+        let item = try agent(f, program: program)
+        let launch = Launch()
+        launch.running = [.init(pid: 1, path: "/something/else")]
+        let store = store(f, launch)
+
+        // Running when scanned, gone once unloaded.
+        let outcome = await store.quarantine(finding(program, item, pid: 77), runningPIDs: [77])
+        #expect(outcome.status == .quarantined)
+        #expect(launch.calls == [["bootout", "gui/\(getuid())/com.bad.agent"]])
+        #expect(!FS.exists(program) && !FS.exists(item.configPath))
+
+        let entries = await store.entries()
+        #expect(entries.count == 2)
+        #expect(await store.restore(entries[0]).status == .restored)
+        #expect(mode(program) == 0o755)
+        #expect(FS.exists(item.configPath))
+        #expect(launch.calls.last == ["bootstrap", "gui/\(getuid())", item.configPath])
+        #expect(await store.entries().isEmpty)
+    }
+
+    @Test("A launch item pointing at a shell or Chrome leaves that program alone",
+          arguments: ["/bin/sh", "Browser/Google Chrome", "bin/python3.12"])
+    func hostStays(program relative: String) async throws {
+        let f = Fixture("q-host")
+        let program: String
+        if relative.hasPrefix("/") {
+            program = relative
+        } else if relative.hasPrefix("bin/") {
+            program = f.file(relative, bytes: 8)
+        } else {
+            // A real Developer ID or Apple signature, standing in for the browser's.
+            program = f.dir("Browser") + "/Google Chrome"
+            try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: program)
+        }
+        let item = try agent(f, program: program)
+        let launch = Launch()
+        let store = store(f, launch)
+
+        let outcome = await store.quarantine(finding(program, item))
+        #expect(outcome.status == .quarantined)
+        #expect(FS.exists(program))
+        #expect(!FS.exists(item.configPath))
+        #expect(await store.entries().map(\.originalPath) == [item.configPath])
+    }
+
+    @Test("Only the user's own agents are unloaded or moved")
+    func elsewhere() async throws {
+        let f = Fixture("q-daemon")
+        let program = f.file("payload.sh", bytes: 8)
+        let item = try agent(f, program: program, directory: "system/LaunchDaemons")
+        let launch = Launch()
+        let store = store(f, launch)
+
+        #expect(await store.quarantine(finding("/bin/sh", item)).status == .refused)
+        #expect(await store.quarantine(finding(program, item)).status == .quarantined)
+        #expect(FS.exists(item.configPath))
+        #expect(launch.calls.isEmpty)
+    }
+
+    @Test("A label that is Apple's, malformed or shared is never given to launchctl",
+          arguments: ["com.apple.Finder", "a/b", "-x", "shared.label"])
+    func unsafeLabel(label: String) async throws {
+        let f = Fixture("q-label")
+        let program = f.file("payload.sh", bytes: 8)
+        let item = try agent(f, program: program, label: label)
+        if label == "shared.label" { _ = try agent(f, "other", program: "/usr/bin/true", label: label) }
+        let launch = Launch()
+
+        #expect(await store(f, launch).quarantine(finding(program, item)).status == .quarantined)
+        #expect(launch.calls.isEmpty)
+        #expect(!FS.exists(item.configPath))
+    }
+
+    @Test("A rewritten startup file stops everything")
+    func changedPlist() async throws {
+        let f = Fixture("q-rewrite")
+        let program = f.file("payload.sh", bytes: 8)
+        let item = try agent(f, program: program)
+        _ = try agent(f, program: program, label: "com.other")
+        let launch = Launch()
+
+        #expect(await store(f, launch).quarantine(finding(program, item)).status == .refused)
+        #expect(launch.calls.isEmpty && FS.exists(program))
+    }
+
+    @Test("Still running after unload: only the startup item moves")
+    func stillRunning() async throws {
+        let f = Fixture("q-busy")
+        let program = f.file("payload.sh", bytes: 8)
+        let item = try agent(f, program: program)
+        let launch = Launch()
+        launch.running = [.init(pid: 5, path: program)]
+
+        #expect(await store(f, launch).quarantine(finding(program, item)).status == .needsRestart)
+        #expect(FS.exists(program) && !FS.exists(item.configPath))
+    }
+
+    @Test("A program inside an unsigned app takes the whole app; inside a signed one, only itself")
+    func outerBundle() async throws {
+        let f = Fixture("q-bundle")
+        let helper = f.file("X.app/Contents/Helpers/helper", bytes: 8)
+        let plist = f.root + "/X.app/Contents/Info.plist"
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "x"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: plist))
+        let item = try agent(f, program: helper)
+        let store = store(f, Launch())
+
+        #expect(await store.quarantine(finding(helper, item)).status == .quarantined)
+        #expect(!FS.exists(f.root + "/X.app"))
+        #expect(await store.restore(await store.entries()[0]).status == .restored)
+        #expect(FS.exists(helper) && FS.exists(item.configPath))
+    }
+}
