@@ -143,6 +143,13 @@ struct TrustScanTests {
         }
         #expect(try complete(["CFBundleIdentifier": "p"]))
         #expect(try !complete(["CFBundleExecutable": "gone"]))
+        let other = f.file("P.plugin/Contents/payload", bytes: 8)
+        for mode: mode_t in [0, 0o755] {
+            #expect(chmod(other, mode) == 0)
+            #expect(try !complete(["CFBundleIdentifier": "p"]))
+        }
+        #expect(chmod(other, 0o644) == 0)
+        #expect(try complete(["CFBundleIdentifier": "p"]))
         try FileManager.default.createSymbolicLink(atPath: contents + "/run", withDestinationPath: "/bin/ls")
         #expect(try !complete(["CFBundleIdentifier": "p"]))
     }
